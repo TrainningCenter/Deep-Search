@@ -511,6 +511,8 @@ impl DeepSearchApp {
                         });
                     let operators: &[&str] = if condition.field == "size" || condition.field == "duration" || condition.field == "resolution" || condition.field == "fps" {
                         &["at least", "at most", "is"]
+                    } else if ["name", "path", "content"].contains(&condition.field.as_str()) {
+                        &["contains", "is", "does not contain", "is not"]
                     } else if condition.field == "extension" || condition.field == "type" {
                         &["is", "is not"]
                     } else {
@@ -1506,10 +1508,19 @@ fn search_profile_query(profile: &SearchProfile) -> Option<String> {
             let value = condition.value.trim();
             let safe_value = value.replace('"', "");
             match (condition.field.as_str(), condition.operator.as_str()) {
-                ("name", _) => format!("name:\"{safe_value}\""),
-                ("path", _) => format!("path:\"{safe_value}\""),
+                ("name", "is") => format!("name:\"{safe_value}\""),
+                ("name", "does not contain") => format!("NOT name~\"{safe_value}\""),
+                ("name", "is not") => format!("NOT name:\"{safe_value}\""),
+                ("name", _) => format!("name~\"{safe_value}\""),
+                ("path", "is") => format!("path:\"{safe_value}\""),
+                ("path", "does not contain") => format!("NOT path~\"{safe_value}\""),
+                ("path", "is not") => format!("NOT path:\"{safe_value}\""),
+                ("path", _) => format!("path~\"{safe_value}\""),
                 ("source", _) => format!("source:\"{safe_value}\""),
-                ("content", _) => format!("content:\"{safe_value}\""),
+                ("content", "is") => format!("content:\"{safe_value}\""),
+                ("content", "does not contain") => format!("NOT content~\"{safe_value}\""),
+                ("content", "is not") => format!("NOT content:\"{safe_value}\""),
+                ("content", _) => format!("content~\"{safe_value}\""),
                 ("extension", "is not") => format!("NOT ext:{}", safe_value.trim_start_matches('.')),
                 ("extension", _) => format!("ext:{}", safe_value.trim_start_matches('.')),
                 ("type", "is not") => format!("NOT type:{safe_value}"),
@@ -2057,8 +2068,36 @@ mod rtl_text_tests {
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
-            Some(r#"name:"holiday video" AND size>=1GB"#)
+            Some(r#"name~"holiday video" AND size>=1GB"#)
         );
+    }
+
+    #[test]
+    fn advanced_search_builder_maps_text_operators_to_matching_query_semantics() {
+        let cases = [
+            ("name", "contains", r#"name~"holiday video""#),
+            ("name", "is", r#"name:"holiday video""#),
+            ("name", "does not contain", r#"NOT name~"holiday video""#),
+            ("name", "is not", r#"NOT name:"holiday video""#),
+            ("path", "contains", r#"path~"project archive""#),
+            ("content", "contains", r#"content~"quarterly roadmap""#),
+            ("content", "is", r#"content:"quarterly roadmap""#),
+            ("content", "does not contain", r#"NOT content~"quarterly roadmap""#),
+        ];
+        for (field, operator, expected) in cases {
+            let profile = SearchProfile {
+                conditions: vec![SearchCondition {
+                    field: field.into(), operator: operator.into(),
+                    value: if field == "path" { "project archive".into() }
+                        else if field == "content" { "quarterly roadmap".into() }
+                        else { "holiday video".into() },
+                    enabled: true,
+                }],
+                join_with_or: false,
+            };
+            assert_eq!(search_profile_query(&profile).as_deref(), Some(expected),
+                "unexpected query for {field} {operator}");
+        }
     }
 
     #[test]
