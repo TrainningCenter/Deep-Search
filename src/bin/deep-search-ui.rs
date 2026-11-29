@@ -458,7 +458,9 @@ impl DeepSearchApp {
         let mut remove_at = None;
         let mut move_request = None;
 
-        ui.collapsing(display_text(if self.arabic { "منشئ البحث المتقدم" } else { "Advanced Search Builder" }), |ui| {
+        egui::CollapsingHeader::new(display_text(if self.arabic { "الفلاتر المتقدمة" } else { "Advanced filters" }))
+            .default_open(true)
+            .show(ui, |ui| {
             ui.label(display_text(if self.arabic {
                 "أنشئ شروطًا متعددة، فعّل أو أخفِ كل شرط، ورتّبها واحفظ تخطيطات البحث."
             } else {
@@ -573,7 +575,7 @@ impl DeepSearchApp {
             } else {
                 ui.label(display_text(if self.arabic { "أضف شرطًا مفعّلًا بقيمة." } else { "Add an enabled condition with a value to preview the query." }));
             }
-        });
+            });
 
         if let Some((from, to)) = move_request {
             let item = profile.conditions.remove(from);
@@ -1380,20 +1382,6 @@ impl eframe::App for DeepSearchApp {
                 ui.small(display_text(if self.arabic { "مدير خدمات النظام · قد يُطلب تأكيد الصلاحيات" } else { "Platform service manager · elevated authorization may be requested" }));
             });
             ui.separator();
-            ui.heading(display_text(if self.arabic { "بحث" } else { "Search" }));
-            ui.with_layout(horizontal_layout(self.arabic), |ui| { ui.text_edit_singleline(&mut self.search_query); });
-            egui::ComboBox::from_label(display_text(if self.arabic { "ترتيب حسب" } else { "Sort by" }))
-                .selected_text(&self.sort_field).show_ui(ui, |ui| {
-                    for field in ["name", "path", "source", "extension", "size", "modified", "relevance"] {
-                        ui.selectable_value(&mut self.sort_field, field.to_owned(), field);
-                    }
-                });
-            ui.checkbox(&mut self.descending, display_text(if self.arabic { "ترتيب تنازلي" } else { "Descending" }));
-            if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث في كل النتائج" } else { "Search all results" }))).clicked() {
-                self.search();
-            }
-            self.render_search_builder(ui);
-            ui.separator();
             if self.busy { ui.spinner(); }
             ui.label(display_text(&self.message));
                 },
@@ -1466,6 +1454,33 @@ impl eframe::App for DeepSearchApp {
                 if self.arabic { egui::Layout::top_down(egui::Align::Max) }
                 else { egui::Layout::top_down(egui::Align::Min) },
                 |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.heading(display_text(if self.arabic { "البحث والفلاتر" } else { "Search & filters" }));
+                ui.with_layout(horizontal_layout(self.arabic), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.search_query)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(display_text(if self.arabic { "اكتب عبارة البحث أو استخدم الفلاتر المتقدمة…" } else { "Enter a search query or use the advanced filters…" })));
+                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث" } else { "Search" }))).clicked() {
+                        self.search();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_label(display_text(if self.arabic { "ترتيب حسب" } else { "Sort by" }))
+                        .selected_text(&self.sort_field).show_ui(ui, |ui| {
+                            for field in ["name", "path", "source", "extension", "size", "modified", "relevance"] {
+                                ui.selectable_value(&mut self.sort_field, field.to_owned(), field);
+                            }
+                        });
+                    ui.checkbox(&mut self.descending, display_text(if self.arabic { "ترتيب تنازلي" } else { "Descending" }));
+                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث في كل النتائج" } else { "Search all results" }))).clicked() {
+                        self.search();
+                    }
+                });
+                self.render_search_builder(ui);
+                if self.busy { ui.spinner(); }
+                ui.label(display_text(&self.message));
+            });
+            ui.add_space(8.0);
             ui.heading(display_text(if self.arabic { "نتائج البحث" } else { "Search results" }));
             ui.label(display_text(if self.arabic {
                 "جدول واحد مستمر · يتم جلب جميع النتائج تلقائيًا · يمكن تغيير عرض الأعمدة"
