@@ -598,7 +598,7 @@ impl DeepSearchApp {
         if apply {
             if let Some(query) = search_profile_query(&profile) {
                 self.search_query = query;
-                self.message = "Advanced search query applied. Press Search all results to run it.".to_owned();
+                self.search();
             } else {
                 self.message = "Add at least one enabled search condition with a value.".to_owned();
             }
