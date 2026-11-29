@@ -91,6 +91,16 @@ fn parse_condition(token: &str) -> Result<SearchExpression, String> {
     let cleaned = token.replace('\0', "");
     let token = cleaned.as_str();
     let lower = token.to_ascii_lowercase();
+    if lower.starts_with("name~") {
+        let value = &token[5..];
+        if value.is_empty() { return Err("name~ requires a value".into()); }
+        return Ok(SearchExpression::NameContains(value.into()));
+    }
+    if lower.starts_with("path~") {
+        let value = &token[5..];
+        if value.is_empty() { return Err("path~ requires a value".into()); }
+        return Ok(SearchExpression::PathContains(value.into()));
+    }
     if lower.starts_with("name:") {
         let value = &token[5..];
         if value.is_empty() { return Err("name: requires a value".into()); }
@@ -285,6 +295,14 @@ fn parse_size(value: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_quoted_name_and_path_contains_filters() {
+        assert_eq!(parse_query(r#"name~"holiday video""#).unwrap(),
+            SearchExpression::NameContains("holiday video".into()));
+        assert_eq!(parse_query(r#"path~"project archive""#).unwrap(),
+            SearchExpression::PathContains("project archive".into()));
+    }
 
     #[test]
     fn distinguishes_expanded_unquoted_terms_from_exact_quoted_terms() {
