@@ -92,15 +92,15 @@ The service has no authentication/TLS layer yet. Do not change the host binding 
 
 The native service protocol is raw TCP, not HTTPS. Until native authenticated TLS transport is implemented, an SSH local-forwarding tunnel is the supported way to connect a desktop client on another computer without exposing the service port. Keep the service bound to loopback on the server (the Docker Compose default already does this), and make sure SSH access is restricted to trusted accounts and preferably SSH keys.
 
-On the **client computer**, first stop its own local Deep-Search service if it is already using port 4765. Then open a terminal and run:
+On the **client computer**, open a terminal and run the following command. It uses local port `4766`, so your own Deep-Search service can continue using `4765`:
 
 ```sh
-ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:4765:127.0.0.1:4765 your-user@your-server
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:4766:127.0.0.1:4765 your-user@your-server
 ```
 
-Replace `your-user@your-server` with the SSH account and hostname of the computer running Deep-Search. Keep this terminal open while using the desktop application; the application's normal `127.0.0.1:4765` connection is carried through the encrypted SSH tunnel to the server's loopback-only service. Verify the SSH host key on first connection. Do not open TCP port 4765 in the server firewall or change the service bind address to a public/LAN interface. Close the tunnel with Ctrl+C when finished.
+Replace `your-user@your-server` with the SSH account and hostname of the computer running Deep-Search. Keep this terminal open while using the desktop application. In the desktop application's **Service** settings, change **Address** to `127.0.0.1:4766`; the application saves this setting automatically. Make sure local port `4766` is not already in use. The tunnel forwards that local connection to the server's loopback-only service on port `4765`. Verify the SSH host key on first connection. Do not open TCP port 4765 in the server firewall or change the service bind address to a public/LAN interface. Close the tunnel with Ctrl+C when finished.
 
-This is a secure transport workaround, not native multi-user authentication: SSH controls who can create the tunnel, while Deep-Search itself does not yet identify individual remote users or authorize per-user indexing actions. The client currently uses the fixed local port 4765, so stop a competing local service before opening the tunnel.
+This is a secure transport workaround, not native multi-user authentication: SSH controls who can create the tunnel, while Deep-Search itself does not yet identify individual remote users or authorize per-user indexing actions.
 
 # Desktop application (alpha)
 
