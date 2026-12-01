@@ -53,6 +53,13 @@ struct SearchCondition {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+enum FilterNode {
+    Condition(SearchCondition),
+    Group { join_with_or: bool, children: Vec<FilterNode> },
+    Not { child: Box<FilterNode> },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct SearchProfile {
     conditions: Vec<SearchCondition>,
     #[serde(default)]
@@ -61,6 +68,10 @@ struct SearchProfile {
     use_expression: bool,
     #[serde(default)]
     expression: String,
+    #[serde(default)]
+    use_visual_groups: bool,
+    #[serde(default)]
+    filter_tree: Option<FilterNode>,
 }
 
 fn default_search_profile() -> SearchProfile {
@@ -74,6 +85,16 @@ fn default_search_profile() -> SearchProfile {
         join_with_or: false,
         use_expression: false,
         expression: String::new(),
+        use_visual_groups: false,
+        filter_tree: Some(FilterNode::Group {
+            join_with_or: false,
+            children: vec![FilterNode::Condition(SearchCondition {
+                field: "name".into(),
+                operator: "contains".into(),
+                value: String::new(),
+                enabled: true,
+            })],
+        }),
     }
 }
 
@@ -496,8 +517,16 @@ impl DeepSearchApp {
             });
             ui.horizontal(|ui| {
                 ui.label(display_text(if self.arabic { "طريقة بناء البحث" } else { "Search builder mode" }));
-                changed |= ui.checkbox(&mut profile.use_expression,
-                    display_text(if self.arabic { "تعبير متقدم بأقواس ومجموعات متداخلة" } else { "Advanced expression with nested groups" })).changed();
+                if ui.checkbox(&mut profile.use_expression,
+                    display_text(if self.arabic { "محرر التعبير النصي" } else { "Text expression editor" })).changed() {
+                    if profile.use_expression { profile.use_visual_groups = false; }
+                    changed = true;
+                }
+                if ui.checkbox(&mut profile.use_visual_groups,
+                    display_text(if self.arabic { "بناء بصري للمجموعات المتداخلة" } else { "Visual nested group builder" })).changed() {
+                    if profile.use_visual_groups { profile.use_expression = false; }
+                    changed = true;
+                }
             });
             if profile.use_expression {
                 ui.label(display_text(if self.arabic {
@@ -509,6 +538,51 @@ impl DeepSearchApp {
                     .desired_width(f32::INFINITY)
                     .desired_rows(3)
                     .hint_text(display_text(if self.arabic { "اكتب تعبير البحث هنا..." } else { "Enter a nested search expression..." }))).changed();
+            } else if profile.use_visual_groups {
+                ui.label(display_text(if self.arabic {
+                    "أنشئ مجموعات AND / OR متداخلة، وأضف شروط NOT دون كتابة الأقواس يدويًا."
+                } else {
+                    "Create nested AND / OR groups and NOT conditions without typing parentheses."
+                }));
+                let mut tree = profile.filter_tree.take().unwrap_or_else(|| FilterNode::Group {
+                    join_with_or: profile.join_with_or,
+                    children: profile.conditions.iter().cloned().map(FilterNode::Condition).collect(),
+                });
+                let (tree_changed, _) = render_filter_node(ui, &mut tree, self.arabic, false, egui::Id::new("visual_filter_root"));
+                changed |= tree_changed;
+                profile.filter_tree = Some(tree);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(display_text(if self.arabic { "إضافة شرط للجذر" } else { "Add root condition" })).clicked() {
+                        if let Some(FilterNode::Group { children, .. }) = profile.filter_tree.as_mut() {
+                            children.push(FilterNode::Condition(SearchCondition {
+                                field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                            }));
+                            changed = true;
+                        }
+                    }
+                    if ui.button(display_text(if self.arabic { "إضافة مجموعة للجذر" } else { "Add root group" })).clicked() {
+                        if let Some(FilterNode::Group { children, .. }) = profile.filter_tree.as_mut() {
+                            children.push(FilterNode::Group { join_with_or: false, children: vec![
+                                FilterNode::Condition(SearchCondition {
+                                    field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                                })
+                            ]});
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(display_text(if self.arabic { "تطبيق البحث" } else { "Apply search" })).clicked() {
+                        apply = true;
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.new_search_profile_name)
+                        .desired_width(120.0)
+                        .hint_text(display_text(if self.arabic { "اسم التخطيط" } else { "Layout name" })));
+                    if ui.button(display_text(if self.arabic { "حفظ باسم" } else { "Save as" })).clicked() {
+                        self.settings.search_profiles.insert(profile_name.clone(), profile.clone());
+                        save_as = true;
+                    }
+                });
             } else {
             ui.horizontal(|ui| {
                 ui.label(display_text(if self.arabic { "ربط الشروط" } else { "Combine conditions" }));
@@ -652,6 +726,156 @@ impl DeepSearchApp {
             }
         }
     }
+
+
+fn render_filter_node(
+    ui: &mut egui::Ui,
+    node: &mut FilterNode,
+    arabic: bool,
+    allow_remove: bool,
+    id: egui::Id,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut remove_self = false;
+    match node {
+        FilterNode::Group { join_with_or, children } => {
+            ui.push_id(id, |ui| {
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(display_text(if arabic { "مجموعة شروط" } else { "Condition group" }));
+                        egui::ComboBox::from_id_salt("group_operator")
+                            .selected_text(if *join_with_or { "OR" } else { "AND" })
+                            .show_ui(ui, |ui| {
+                                changed |= ui.selectable_value(join_with_or, false, "AND").changed();
+                                changed |= ui.selectable_value(join_with_or, true, "OR").changed();
+                            });
+                        if allow_remove && ui.small_button(display_text(if arabic { "حذف المجموعة" } else { "Remove group" })).clicked() {
+                            remove_self = true;
+                        }
+                    });
+                    let mut remove_indices = Vec::new();
+                    for (index, child) in children.iter_mut().enumerate() {
+                        let (child_changed, child_remove) = render_filter_node(
+                            ui, child, arabic, true, egui::Id::new(index),
+                        );
+                        changed |= child_changed;
+                        if child_remove { remove_indices.push(index); }
+                    }
+                    for index in remove_indices.into_iter().rev() {
+                        children.remove(index);
+                        changed = true;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button(display_text(if arabic { "+ شرط" } else { "+ Condition" })).clicked() {
+                            children.push(FilterNode::Condition(SearchCondition {
+                                field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                            }));
+                            changed = true;
+                        }
+                        if ui.small_button(display_text(if arabic { "+ مجموعة" } else { "+ Group" })).clicked() {
+                            children.push(FilterNode::Group {
+                                join_with_or: false,
+                                children: vec![FilterNode::Condition(SearchCondition {
+                                    field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                                })],
+                            });
+                            changed = true;
+                        }
+                        if ui.small_button(display_text(if arabic { "+ NOT" } else { "+ NOT" })).clicked() {
+                            children.push(FilterNode::Not { child: Box::new(FilterNode::Condition(SearchCondition {
+                                field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                            })) });
+                            changed = true;
+                        }
+                    });
+                });
+            });
+        }
+        FilterNode::Not { child } => {
+            ui.push_id(id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::LIGHT_BLUE, "NOT");
+                    if allow_remove && ui.small_button("×").clicked() { remove_self = true; }
+                });
+                let (child_changed, child_remove) = render_filter_node(ui, child, arabic, false, egui::Id::new("not_child"));
+                changed |= child_changed;
+                if child_remove {
+                    **child = FilterNode::Condition(SearchCondition {
+                        field: "name".into(), operator: "contains".into(), value: String::new(), enabled: true,
+                    });
+                    changed = true;
+                }
+            });
+        }
+        FilterNode::Condition(condition) => {
+            ui.push_id(id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui.checkbox(&mut condition.enabled, "").changed();
+                    egui::ComboBox::from_id_salt("condition_field")
+                        .selected_text(display_text(filter_field_label(&condition.field, arabic)))
+                        .show_ui(ui, |ui| {
+                            for field in ["name", "path", "source", "content", "extension", "type", "size", "duration", "resolution", "fps"] {
+                                if ui.selectable_label(condition.field == field, display_text(filter_field_label(field, arabic))).clicked() {
+                                    condition.field = field.to_owned();
+                                    condition.operator = if ["size", "duration", "resolution", "fps"].contains(&field) {
+                                        "at least".into()
+                                    } else if ["extension", "type"].contains(&field) { "is".into() } else { "contains".into() };
+                                    changed = true;
+                                }
+                            }
+                        });
+                    let operators: &[&str] = if ["size", "duration", "resolution", "fps"].contains(&condition.field.as_str()) {
+                        &["at least", "at most", "is"]
+                    } else if ["name", "path", "content"].contains(&condition.field.as_str()) {
+                        &["contains", "is", "does not contain", "is not"]
+                    } else if ["extension", "type"].contains(&condition.field.as_str()) { &["is", "is not"] } else { &["contains"] };
+                    egui::ComboBox::from_id_salt("condition_operator")
+                        .selected_text(display_text(filter_operator_label(&condition.operator, arabic)))
+                        .show_ui(ui, |ui| {
+                            for operator in operators {
+                                if ui.selectable_label(condition.operator == *operator, display_text(filter_operator_label(operator, arabic))).clicked() {
+                                    condition.operator = (*operator).to_owned();
+                                    changed = true;
+                                }
+                            }
+                        });
+                    changed |= ui.add(egui::TextEdit::singleline(&mut condition.value)
+                        .desired_width(130.0)
+                        .hint_text(if condition.field == "size" { "e.g. 2GB" } else if condition.field == "duration" { "e.g. 90s, 2m, 1:30" } else if condition.field == "resolution" { "e.g. 4K, 1080p, 1920x1080" } else if condition.field == "fps" { "e.g. 60 or 59.94" } else { "Value" })).changed();
+                    if allow_remove && ui.small_button("×").clicked() { remove_self = true; }
+                });
+            });
+        }
+    }
+    (changed, remove_self)
+}
+
+fn filter_node_query(node: &FilterNode) -> Option<String> {
+    match node {
+        FilterNode::Condition(condition) => {
+            if !condition.enabled || condition.value.trim().is_empty() { return None; }
+            let single = SearchProfile {
+                conditions: vec![condition.clone()],
+                join_with_or: false,
+                use_expression: false,
+                expression: String::new(),
+                use_visual_groups: false,
+                filter_tree: None,
+            };
+            search_profile_query(&single)
+        }
+        FilterNode::Not { child } => filter_node_query(child).map(|query| format!("NOT ({query})")),
+        FilterNode::Group { join_with_or, children } => {
+            let join = if *join_with_or { " OR " } else { " AND " };
+            let queries = children.iter().filter_map(filter_node_query).collect::<Vec<_>>();
+            if queries.is_empty() { None } else if queries.len() == 1 {
+                Some(queries.into_iter().next().unwrap())
+            } else {
+                Some(format!("({})", queries.join(join)))
+            }
+        }
+    }
+}
 
     fn check_system_service(&mut self) {
         let sender = self.sender.clone();
@@ -1621,6 +1845,9 @@ fn sort_field_label(field: &str, arabic: bool) -> &'static str {
 }
 
 fn search_profile_query(profile: &SearchProfile) -> Option<String> {
+    if profile.use_visual_groups {
+        return profile.filter_tree.as_ref().and_then(filter_node_query);
+    }
     if profile.use_expression {
         let expression = profile.expression.trim();
         return (!expression.is_empty()).then(|| expression.to_owned());
@@ -2185,8 +2412,10 @@ mod rtl_text_tests {
         let profile = SearchProfile {
             conditions: Vec::new(),
             join_with_or: false,
-            use_expression: true,
+            use_expression: true,use_visual_groups: false,filter_tree: None,
             expression: r#"(type:video OR type:audio) AND (size>=1GB OR duration>=10m) AND NOT ext:part"#.into(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         let query = search_profile_query(&profile).unwrap();
         assert_eq!(query, profile.expression);
@@ -2211,8 +2440,10 @@ mod rtl_text_tests {
                 SearchCondition { field: "size".into(), operator: "at least".into(), value: "1GB".into(), enabled: true },
             ],
             join_with_or: false,
-            use_expression: false,
+            use_expression: false,use_visual_groups: false,filter_tree: None,
             expression: String::new(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2242,8 +2473,10 @@ mod rtl_text_tests {
                     enabled: true,
                 }],
                 join_with_or: false,
-                use_expression: false,
+                use_expression: false,use_visual_groups: false,filter_tree: None,
                 expression: String::new(),
+                use_visual_groups: false,
+                filter_tree: None,
             };
             assert_eq!(search_profile_query(&profile).as_deref(), Some(expected),
                 "unexpected query for {field} {operator}");
@@ -2258,8 +2491,10 @@ mod rtl_text_tests {
                 SearchCondition { field: "extension".into(), operator: "is".into(), value: "tmp".into(), enabled: false },
             ],
             join_with_or: false,
-            use_expression: false,
+            use_expression: false,use_visual_groups: false,filter_tree: None,
             expression: String::new(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2275,8 +2510,10 @@ mod rtl_text_tests {
                 SearchCondition { field: "fps".into(), operator: "at least".into(), value: "60".into(), enabled: true },
             ],
             join_with_or: false,
-            use_expression: false,
+            use_expression: false,use_visual_groups: false,filter_tree: None,
             expression: String::new(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2294,8 +2531,10 @@ mod rtl_text_tests {
                 enabled: true,
             }],
             join_with_or: false,
-            use_expression: false,
+            use_expression: false,use_visual_groups: false,filter_tree: None,
             expression: String::new(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2311,8 +2550,10 @@ mod rtl_text_tests {
                 SearchCondition { field: "path".into(), operator: "contains".into(), value: "ignored".into(), enabled: false },
             ],
             join_with_or: true,
-            use_expression: false,
+            use_expression: false,use_visual_groups: false,filter_tree: None,
             expression: String::new(),
+            use_visual_groups: false,
+            filter_tree: None,
         };
         assert!(search_profile_query(&profile).is_none());
     }
