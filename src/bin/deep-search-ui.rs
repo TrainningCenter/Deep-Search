@@ -22,6 +22,7 @@ enum UiMessage {
     ServiceLogoutSetting { enabled: bool, success: bool, detail: String },
     RootSetting { success: bool, detail: String },
     IndexingPause { paused: bool, success: bool, detail: String },
+    FileOperation { success: bool, detail: String },
     IndexError(String),
     TrayMenu(String),
     PickedPaths(Vec<String>),
@@ -262,6 +263,7 @@ impl UiSettings {
 struct DeepSearchApp {
     service_address: String,
     search_query: String,
+    rename_name: String,
     roots: String,
     sort_field: String,
     descending: bool,
@@ -307,6 +309,7 @@ impl Default for DeepSearchApp {
         Self {
             service_address: settings.service_address.clone(),
             search_query: String::new(),
+            rename_name: String::new(),
             roots: String::new(),
             sort_field: "name".to_owned(),
             descending: false,
@@ -932,6 +935,38 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
         });
     }
 
+    fn rename_selected_file(&mut self) {
+        if self.selected_paths.len() != 1 {
+            self.message = if self.arabic {
+                "حدد ملفًا واحدًا لإعادة تسميته.".to_owned()
+            } else {
+                "Select exactly one file to rename.".to_owned()
+            };
+            return;
+        }
+        let Some(path) = self.selected_paths.iter().next().cloned() else { return; };
+        let new_name = self.rename_name.trim().to_owned();
+        if new_name.is_empty() {
+            self.message = if self.arabic { "اكتب الاسم الجديد أولًا.".to_owned() } else { "Enter the new file name first.".to_owned() };
+            return;
+        }
+        let client = self.client();
+        let sender = self.sender.clone();
+        self.service_busy = true;
+        self.message = if self.arabic { "جارٍ إعادة تسمية الملف…".to_owned() } else { "Renaming file…".to_owned() };
+        thread::spawn(move || {
+            let result = client.rename_file(&path, &new_name);
+            let message = match result {
+                Ok(value) => UiMessage::FileOperation {
+                    success: true,
+                    detail: format!("Renamed to {}", value.get("name").and_then(Value::as_str).unwrap_or(&new_name)),
+                },
+                Err(error) => UiMessage::FileOperation { success: false, detail: error.to_string() },
+            };
+            let _ = sender.send(message);
+        });
+    }
+
     fn set_root_enabled(&mut self, path: String, enabled: bool) {
         let client = self.client();
         let sender = self.sender.clone();
@@ -1169,6 +1204,22 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         self.service_detail = format!("Could not change indexing state: {detail}");
                     }
                 }
+                UiMessage::FileOperation { success, detail } => {
+                    self.service_busy = false;
+                    self.message = if success {
+                        self.selected_paths.clear();
+                        self.rename_name.clear();
+                        format!("Success: {detail}")
+                    } else {
+                        format!("File operation failed: {detail}")
+                    };
+                    if success && !self.search_query.trim().is_empty() {
+                        self.search();
+                    }
+                    if !success && self.settings.notify_on_errors {
+                        show_notification("Deep-Search file operation failed", &detail);
+                    }
+                }
                 UiMessage::TrayMenu(action) => {
                     match action.as_str() {
                         "open" => {
@@ -1341,8 +1392,19 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         open_path_in_default_app(path);
                     }
                 }
+                if self.selected_paths.len() == 1 {
+                    ui.separator();
+                    ui.add(egui::TextEdit::singleline(&mut self.rename_name)
+                        .desired_width(150.0)
+                        .hint_text(display_text(if self.arabic { "الاسم الجديد" } else { "New file name" })));
+                    if ui.add_enabled(!self.service_busy && !self.rename_name.trim().is_empty(),
+                        egui::Button::new(display_text(if self.arabic { "إعادة تسمية" } else { "Rename" }))).clicked() {
+                        self.rename_selected_file();
+                    }
+                }
                 if ui.button(display_text(if self.arabic { "إلغاء التحديد" } else { "Clear selection" })).clicked() {
                     self.selected_paths.clear();
+                    self.rename_name.clear();
                 }
             }
         });

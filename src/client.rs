@@ -56,6 +56,10 @@ impl ServiceClient {
         self.request(json!({"command": "set_root_enabled", "path": path, "enabled": enabled}))
     }
 
+    pub fn rename_file(&self, path: &str, new_name: &str) -> Result<Value, Box<dyn Error>> {
+        self.request(json!({"command": "rename_file", "path": path, "new_name": new_name}))
+    }
+
     /// Fetches every match automatically and reports each completed transport batch.
     /// The batch size is an internal transport detail, never a cap on total matches.
     pub fn search_all(

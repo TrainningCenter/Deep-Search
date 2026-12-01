@@ -466,6 +466,58 @@ fn is_valid_request_line(request: &str) -> bool {
     request.len() <= MAX_REQUEST_BYTES && request.ends_with('\n')
 }
 
+
+/// Rename one regular file inside a configured indexing root. The new name must
+/// be a single path component and an existing destination is never overwritten.
+fn rename_indexed_file(
+    engine: &SearchEngine,
+    requested_path: &Path,
+    new_name: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
+    use std::path::Component;
+
+    let source = std::fs::canonicalize(requested_path)?;
+    if !source.is_file() {
+        return Err("Only existing regular files can be renamed".into());
+    }
+    let name = Path::new(new_name);
+    let mut components = name.components();
+    if new_name.trim().is_empty()
+        || components.next().is_none()
+        || components.next().is_some()
+        || !matches!(name.components().next(), Some(Component::Normal(_)))
+    {
+        return Err("The new name must be a single file name without folders".into());
+    }
+    if new_name == "." || new_name == ".." {
+        return Err("The new file name is not valid".into());
+    }
+
+    let mut inside_indexed_root = false;
+    for root in engine.index_roots()? {
+        if let Ok(canonical_root) = std::fs::canonicalize(root) {
+            if source.starts_with(&canonical_root) {
+                inside_indexed_root = true;
+                break;
+            }
+        }
+    }
+    if !inside_indexed_root {
+        return Err("The file is outside all configured indexing locations".into());
+    }
+
+    let parent = source.parent().ok_or("The file has no parent directory")?;
+    let destination = parent.join(new_name);
+    if destination == source {
+        return Err("The new name is unchanged".into());
+    }
+    if destination.exists() {
+        return Err("A file with that name already exists; nothing was overwritten".into());
+    }
+    std::fs::rename(&source, &destination)?;
+    Ok(destination)
+}
+
 fn handle_request(input: &str, engine: &SearchEngine) -> Value {
     handle_request_with_context(input, engine, None, None)
 }
@@ -508,6 +560,18 @@ fn handle_request_with_context(
                     return Err(format!("Unknown indexing source: {path}").into());
                 }
                 Ok(json!({"path": path, "enabled": enabled}))
+            },
+            "rename_file" => {
+                let path = request.get("path").and_then(Value::as_str)
+                    .ok_or("Missing string field: path")?;
+                let new_name = request.get("new_name").and_then(Value::as_str)
+                    .ok_or("Missing string field: new_name")?;
+                let renamed = rename_indexed_file(engine, Path::new(path), new_name)?;
+                Ok(json!({
+                    "old_path": path,
+                    "path": renamed.to_string_lossy(),
+                    "name": renamed.file_name().unwrap_or_default().to_string_lossy()
+                }))
             },
             "pause_indexing" => {
                 engine.set_indexing_paused(true);
@@ -720,6 +784,44 @@ mod tests {
 
         drop(engine);
         let _ = std::fs::remove_file(db_path);
+    }
+
+
+    #[test]
+    fn rename_file_only_changes_files_inside_indexed_roots_and_never_overwrites() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-service-rename-{}-{unique}", std::process::id()
+        ));
+        let root = base.join("indexed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let original = root.join("before.txt");
+        let collision = root.join("taken.txt");
+        let outside_file = outside.join("outside.txt");
+        std::fs::write(&original, b"rename me").unwrap();
+        std::fs::write(&collision, b"keep me").unwrap();
+        std::fs::write(&outside_file, b"outside").unwrap();
+
+        let engine = SearchEngine::open(base.join("index.sqlite")).unwrap();
+        let indexed = engine.index_paths(&[root.as_path()]);
+        assert_eq!(indexed.errors, 0);
+
+        let renamed = rename_indexed_file(&engine, &original, "after.txt").unwrap();
+        assert_eq!(renamed.file_name().unwrap(), "after.txt");
+        assert!(!original.exists());
+        assert!(renamed.exists());
+
+        assert!(rename_indexed_file(&engine, &renamed, "taken.txt").is_err());
+        assert!(collision.exists());
+        assert!(rename_indexed_file(&engine, &outside_file, "changed.txt").is_err());
+        assert!(outside_file.exists());
+        assert!(rename_indexed_file(&engine, &renamed, "../escape.txt").is_err());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
