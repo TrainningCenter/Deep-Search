@@ -264,6 +264,8 @@ struct DeepSearchApp {
     tray_event_handler_started: bool,
     exit_requested: bool,
     settings_window_open: bool,
+    sources_panel_open: bool,
+    settings_panel_open: bool,
     nas_status: BTreeMap<String, bool>,
     index_roots: Vec<(String, bool)>,
     nas_check_in_progress: bool,
@@ -276,7 +278,7 @@ impl Default for DeepSearchApp {
         let settings = UiSettings::load();
         Self {
             service_address: settings.service_address.clone(),
-            search_query: "type:video".to_owned(),
+            search_query: String::new(),
             roots: String::new(),
             sort_field: "name".to_owned(),
             descending: false,
@@ -306,6 +308,8 @@ impl Default for DeepSearchApp {
             tray_event_handler_started: false,
             exit_requested: false,
             settings_window_open: false,
+            sources_panel_open: false,
+            settings_panel_open: false,
             nas_status: BTreeMap::new(),
             index_roots: Vec::new(),
             nas_check_in_progress: false,
@@ -499,10 +503,10 @@ impl DeepSearchApp {
                 ui.horizontal_wrapped(|ui| {
                     changed |= ui.checkbox(&mut condition.enabled, "").changed();
                     egui::ComboBox::from_id_salt(("search_builder_field", index))
-                        .selected_text(&condition.field)
+                        .selected_text(display_text(filter_field_label(&condition.field, self.arabic)))
                         .show_ui(ui, |ui| {
                             for field in ["name", "path", "source", "content", "extension", "type", "size", "duration", "resolution", "fps"] {
-                                if ui.selectable_label(condition.field == field, field).clicked() {
+                                if ui.selectable_label(condition.field == field, display_text(filter_field_label(field, self.arabic))).clicked() {
                                     condition.field = field.to_owned();
                                     condition.operator = if field == "size" || field == "duration" || field == "resolution" || field == "fps" { "at least".into() } else if field == "extension" || field == "type" { "is".into() } else { "contains".into() };
                                     changed = true;
@@ -519,10 +523,10 @@ impl DeepSearchApp {
                         &["contains"]
                     };
                     egui::ComboBox::from_id_salt(("search_builder_operator", index))
-                        .selected_text(&condition.operator)
+                        .selected_text(display_text(filter_operator_label(&condition.operator, self.arabic)))
                         .show_ui(ui, |ui| {
                             for operator in operators {
-                                if ui.selectable_label(condition.operator == *operator, *operator).clicked() {
+                                if ui.selectable_label(condition.operator == *operator, display_text(filter_operator_label(operator, self.arabic))).clicked() {
                                     condition.operator = (*operator).to_owned();
                                     changed = true;
                                 }
@@ -533,7 +537,7 @@ impl DeepSearchApp {
                         .hint_text(if condition.field == "size" { "e.g. 2GB" } else if condition.field == "duration" { "e.g. 90s, 2m, 1:30" } else if condition.field == "resolution" { "e.g. 4K, 1080p, 1920x1080" } else if condition.field == "fps" { "e.g. 60 or 59.94" } else { "Value" })).changed();
                     if ["duration", "resolution", "fps"].contains(&condition.field.as_str()) {
                         egui::ComboBox::from_id_salt(("filter_presets", index))
-                            .selected_text("Presets")
+                            .selected_text(display_text(if self.arabic { "قيم جاهزة" } else { "Presets" }))
                             .show_ui(ui, |ui| {
                                 let presets: &[&str] = match condition.field.as_str() {
                                     "duration" => &["30s", "1m", "5m", "10m", "15m", "30m", "45m", "1h", "2h", "4h", "8h"],
@@ -914,7 +918,7 @@ impl DeepSearchApp {
                             self.control_system_service(action);
                         }
                         "settings" => {
-                            self.settings_window_open = true;
+                            self.settings_panel_open = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         }
@@ -1051,7 +1055,7 @@ impl DeepSearchApp {
     }
 
     fn render_results(&mut self, ui: &mut egui::Ui) {
-        ui.label(display_text(format!("{} result(s)", self.total)));
+        ui.label(display_text(if self.arabic { format!("{} نتيجة · تم تحميل {}", self.total, self.results.len()) } else { format!("{} results · {} loaded", self.total, self.results.len()) }));
         let mut columns = self.active_profile().columns.iter()
             .filter(|column| column.visible).cloned().collect::<Vec<_>>();
         if self.arabic { columns.reverse(); }
@@ -1244,6 +1248,9 @@ impl eframe::App for DeepSearchApp {
                 ui.separator();
                 ui.label(display_text("Desktop Alpha"));
                 ui.separator();
+                if ui.button(display_text(if self.arabic { "المصادر" } else { "Sources" })).clicked() { self.sources_panel_open = !self.sources_panel_open; }
+                if ui.button(display_text(if self.arabic { "الإعدادات" } else { "Settings" })).clicked() { self.settings_panel_open = !self.settings_panel_open; }
+                ui.separator();
                 let profiles = self.settings.profiles.keys().cloned().collect::<Vec<_>>();
                 let active = self.settings.active_profile.clone();
                 egui::ComboBox::from_id_salt("view_profiles")
@@ -1255,9 +1262,9 @@ impl eframe::App for DeepSearchApp {
                             }
                         }
                     });
-                if ui.button("Save profile").clicked() { self.persist_settings(); }
-                ui.add(egui::TextEdit::singleline(&mut self.new_profile_name).hint_text(display_text("New profile name")).desired_width(130.0));
-                if ui.button("Save as").clicked() { self.save_profile_as(); }
+                if ui.button(display_text(if self.arabic { "حفظ التخطيط" } else { "Save view" })).clicked() { self.persist_settings(); }
+                ui.add(egui::TextEdit::singleline(&mut self.new_profile_name).hint_text(display_text(if self.arabic { "اسم التخطيط" } else { "New profile name" })).desired_width(110.0));
+                if ui.button(display_text(if self.arabic { "حفظ باسم" } else { "Save as" })).clicked() { self.save_profile_as(); }
                 if ui.button(display_text(if self.arabic { "English" } else { "العربية" })).clicked() {
                     self.arabic = !self.arabic;
                 }
@@ -1272,7 +1279,8 @@ impl eframe::App for DeepSearchApp {
         } else {
             egui::SidePanel::left("sources")
         };
-        source_panel.resizable(true).default_width(290.0).show(ctx, |ui| {
+        if self.sources_panel_open {
+        source_panel.resizable(true).default_width(260.0).show(ctx, |ui| {
             ui.with_layout(
                 if self.arabic { egui::Layout::top_down(egui::Align::Max) }
                 else { egui::Layout::top_down(egui::Align::Min) },
@@ -1389,13 +1397,15 @@ impl eframe::App for DeepSearchApp {
                 },
             );
         });
+        }
 
         let view_panel = if self.arabic {
             egui::SidePanel::left("view_settings")
         } else {
             egui::SidePanel::right("view_settings")
         };
-        view_panel.resizable(true).default_width(270.0).show(ctx, |ui| {
+        if self.settings_panel_open {
+        view_panel.resizable(true).default_width(250.0).show(ctx, |ui| {
             ui.with_layout(
                 if self.arabic { egui::Layout::top_down(egui::Align::Max) }
                 else { egui::Layout::top_down(egui::Align::Min) },
@@ -1442,6 +1452,7 @@ impl eframe::App for DeepSearchApp {
                 },
             );
         });
+        }
 
         if self.settings_window_open {
             egui::Window::new(display_text(if self.arabic { "الإعدادات" } else { "Settings" }))
@@ -1459,24 +1470,28 @@ impl eframe::App for DeepSearchApp {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.heading(display_text(if self.arabic { "البحث والفلاتر" } else { "Search & filters" }));
                 ui.with_layout(horizontal_layout(self.arabic), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search_query)
+                    let query_response = ui.add(egui::TextEdit::singleline(&mut self.search_query)
                         .desired_width(f32::INFINITY)
                         .hint_text(display_text(if self.arabic { "اكتب عبارة البحث أو استخدم الفلاتر المتقدمة…" } else { "Enter a search query or use the advanced filters…" })));
-                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث" } else { "Search" }))).clicked() {
+                    let submit_by_enter = query_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث" } else { "Search" }))).clicked() || (!self.busy && submit_by_enter) {
                         self.search();
+                    }
+                    if ui.add_enabled(!self.busy && !self.search_query.is_empty(), egui::Button::new(display_text(if self.arabic { "مسح" } else { "Clear" }))).clicked() {
+                        self.search_query.clear();
+                        self.results.clear();
+                        self.total = 0;
+                        self.message = if self.arabic { "تم مسح البحث.".to_owned() } else { "Search cleared.".to_owned() };
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_label(display_text(if self.arabic { "ترتيب حسب" } else { "Sort by" }))
-                        .selected_text(&self.sort_field).show_ui(ui, |ui| {
+                        .selected_text(display_text(sort_field_label(&self.sort_field, self.arabic))).show_ui(ui, |ui| {
                             for field in ["name", "path", "source", "extension", "size", "modified", "relevance"] {
-                                ui.selectable_value(&mut self.sort_field, field.to_owned(), field);
+                                ui.selectable_value(&mut self.sort_field, field.to_owned(), display_text(sort_field_label(field, self.arabic)));
                             }
                         });
                     ui.checkbox(&mut self.descending, display_text(if self.arabic { "ترتيب تنازلي" } else { "Descending" }));
-                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "بحث في كل النتائج" } else { "Search all results" }))).clicked() {
-                        self.search();
-                    }
                 });
                 self.render_search_builder(ui);
                 if self.busy { ui.spinner(); }
@@ -1497,6 +1512,68 @@ impl eframe::App for DeepSearchApp {
 
         if self.busy || self.tray_icon.is_some() || !self.settings.nas_roots.trim().is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+    }
+}
+
+
+fn filter_field_label(field: &str, arabic: bool) -> &'static str {
+    if arabic {
+        match field {
+            "name" => "الاسم",
+            "path" => "المسار",
+            "source" => "المصدر",
+            "content" => "محتوى الملف",
+            "extension" => "الامتداد",
+            "type" => "نوع الملف",
+            "size" => "الحجم",
+            "duration" => "المدة",
+            "resolution" => "الدقة",
+            "fps" => "معدل الإطارات",
+            _ => "حقل",
+        }
+    } else {
+        match field {
+            "name" => "Name", "path" => "Path", "source" => "Source",
+            "content" => "File content", "extension" => "Extension",
+            "type" => "File type", "size" => "Size", "duration" => "Duration",
+            "resolution" => "Resolution", "fps" => "Frame rate", _ => "Field",
+        }
+    }
+}
+
+fn filter_operator_label(operator: &str, arabic: bool) -> &'static str {
+    if arabic {
+        match operator {
+            "contains" => "يحتوي على",
+            "is" => "يساوي",
+            "does not contain" => "لا يحتوي على",
+            "is not" => "لا يساوي",
+            "at least" => "على الأقل",
+            "at most" => "على الأكثر",
+            _ => "عامل",
+        }
+    } else {
+        match operator {
+            "contains" => "Contains", "is" => "Is",
+            "does not contain" => "Does not contain", "is not" => "Is not",
+            "at least" => "At least", "at most" => "At most", _ => "Operator",
+        }
+    }
+}
+
+fn sort_field_label(field: &str, arabic: bool) -> &'static str {
+    if arabic {
+        match field {
+            "name" => "الاسم", "path" => "المسار", "source" => "المصدر",
+            "extension" => "الامتداد", "size" => "الحجم",
+            "modified" => "تاريخ التعديل", "relevance" => "مدى التطابق", _ => "الاسم",
+        }
+    } else {
+        match field {
+            "name" => "Name", "path" => "Path", "source" => "Source",
+            "extension" => "Extension", "size" => "Size",
+            "modified" => "Modified", "relevance" => "Relevance", _ => "Name",
         }
     }
 }
@@ -2055,7 +2132,7 @@ fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod rtl_text_tests {
-    use super::{display_text, search_profile_query, SearchCondition, SearchProfile, UiSettings};
+    use super::{display_text, filter_field_label, filter_operator_label, sort_field_label, search_profile_query, SearchCondition, SearchProfile, UiSettings};
 
     #[test]
     fn advanced_search_builder_generates_boolean_queries() {
@@ -2157,6 +2234,17 @@ mod rtl_text_tests {
             join_with_or: true,
         };
         assert!(search_profile_query(&profile).is_none());
+    }
+
+
+    #[test]
+    fn filter_and_sort_labels_are_localized_without_changing_query_values() {
+        assert_eq!(filter_field_label("content", true), "محتوى الملف");
+        assert_eq!(filter_field_label("content", false), "File content");
+        assert_eq!(filter_operator_label("does not contain", true), "لا يحتوي على");
+        assert_eq!(filter_operator_label("at least", false), "At least");
+        assert_eq!(sort_field_label("relevance", true), "مدى التطابق");
+        assert_eq!(sort_field_label("size", false), "Size");
     }
 
     #[test]
