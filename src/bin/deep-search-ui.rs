@@ -548,7 +548,7 @@ impl DeepSearchApp {
                     join_with_or: profile.join_with_or,
                     children: profile.conditions.iter().cloned().map(FilterNode::Condition).collect(),
                 });
-                let (tree_changed, _) = render_filter_node(ui, &mut tree, self.arabic, false, egui::Id::new("visual_filter_root"));
+                let (tree_changed, _) = Self::render_filter_node(ui, &mut tree, self.arabic, false, egui::Id::new("visual_filter_root"));
                 changed |= tree_changed;
                 profile.filter_tree = Some(tree);
                 ui.horizontal_wrapped(|ui| {
@@ -755,7 +755,7 @@ fn render_filter_node(
                     });
                     let mut remove_indices = Vec::new();
                     for (index, child) in children.iter_mut().enumerate() {
-                        let (child_changed, child_remove) = render_filter_node(
+                        let (child_changed, child_remove) = Self::render_filter_node(
                             ui, child, arabic, true, egui::Id::new(index),
                         );
                         changed |= child_changed;
@@ -797,7 +797,7 @@ fn render_filter_node(
                     ui.colored_label(egui::Color32::LIGHT_BLUE, "NOT");
                     if allow_remove && ui.small_button("×").clicked() { remove_self = true; }
                 });
-                let (child_changed, child_remove) = render_filter_node(ui, child, arabic, false, egui::Id::new("not_child"));
+                let (child_changed, child_remove) = Self::render_filter_node(ui, child, arabic, false, egui::Id::new("not_child"));
                 changed |= child_changed;
                 if child_remove {
                     **child = FilterNode::Condition(SearchCondition {
@@ -864,10 +864,10 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
             };
             search_profile_query(&single)
         }
-        FilterNode::Not { child } => filter_node_query(child).map(|query| format!("NOT ({query})")),
+        FilterNode::Not { child } => Self::filter_node_query(child).map(|query| format!("NOT ({query})")),
         FilterNode::Group { join_with_or, children } => {
             let join = if *join_with_or { " OR " } else { " AND " };
-            let queries = children.iter().filter_map(filter_node_query).collect::<Vec<_>>();
+            let queries = children.iter().filter_map(Self::filter_node_query).collect::<Vec<_>>();
             if queries.is_empty() { None } else if queries.len() == 1 {
                 Some(queries.into_iter().next().unwrap())
             } else {
@@ -1846,7 +1846,7 @@ fn sort_field_label(field: &str, arabic: bool) -> &'static str {
 
 fn search_profile_query(profile: &SearchProfile) -> Option<String> {
     if profile.use_visual_groups {
-        return profile.filter_tree.as_ref().and_then(filter_node_query);
+        return profile.filter_tree.as_ref().and_then(DeepSearchApp::filter_node_query);
     }
     if profile.use_expression {
         let expression = profile.expression.trim();
