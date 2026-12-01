@@ -3,7 +3,7 @@ use eframe::egui;
 use egui_table::{AutoSizeMode, CellInfo, Column as TableColumn, HeaderCellInfo, HeaderRow, Table, TableDelegate, TableState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -266,6 +266,7 @@ struct DeepSearchApp {
     sort_field: String,
     descending: bool,
     results: Vec<Value>,
+    selected_paths: BTreeSet<String>,
     total: u64,
     indexed_files: Option<u64>,
     message: String,
@@ -310,6 +311,7 @@ impl Default for DeepSearchApp {
             sort_field: "name".to_owned(),
             descending: false,
             results: Vec::new(),
+            selected_paths: BTreeSet::new(),
             total: 0,
             indexed_files: None,
             message: "Connect to the Deep-Search background service to begin.".to_owned(),
@@ -1033,6 +1035,7 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
         self.busy = true;
         self.message = "Searching and retrieving every matching result…".to_owned();
         self.results.clear();
+        self.selected_paths.clear();
         self.total = 0;
         thread::spawn(move || {
             let progress_sender = sender.clone();
@@ -1321,7 +1324,28 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
     }
 
     fn render_results(&mut self, ui: &mut egui::Ui) {
-        ui.label(display_text(if self.arabic { format!("{} نتيجة · تم تحميل {}", self.total, self.results.len()) } else { format!("{} results · {} loaded", self.total, self.results.len()) }));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(display_text(if self.arabic { format!("{} نتيجة · تم تحميل {}", self.total, self.results.len()) } else { format!("{} results · {} loaded", self.total, self.results.len()) }));
+            if !self.selected_paths.is_empty() {
+                ui.separator();
+                ui.label(display_text(if self.arabic {
+                    format!("تم تحديد {} ملف", self.selected_paths.len())
+                } else {
+                    format!("{} selected", self.selected_paths.len())
+                }));
+                if ui.button(display_text(if self.arabic { "نسخ المسارات" } else { "Copy paths" })).clicked() {
+                    ui.ctx().copy_text(self.selected_paths.iter().cloned().collect::<Vec<_>>().join("\n"));
+                }
+                if ui.button(display_text(if self.arabic { "فتح المحدد" } else { "Open selected" })).clicked() {
+                    for path in self.selected_paths.iter().cloned() {
+                        open_path_in_default_app(path);
+                    }
+                }
+                if ui.button(display_text(if self.arabic { "إلغاء التحديد" } else { "Clear selection" })).clicked() {
+                    self.selected_paths.clear();
+                }
+            }
+        });
         let mut columns = self.active_profile().columns.iter()
             .filter(|column| column.visible).cloned().collect::<Vec<_>>();
         if self.arabic { columns.reverse(); }
@@ -1361,6 +1385,7 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
 
         let mut delegate = ResultsTableDelegate {
             results: &self.results,
+            selected_paths: &mut self.selected_paths,
             columns: &columns,
             arabic: self.arabic,
             row_height,
@@ -1393,6 +1418,7 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
 
 struct ResultsTableDelegate<'a> {
     results: &'a [Value],
+    selected_paths: &'a mut BTreeSet<String>,
     columns: &'a [ColumnSetting],
     arabic: bool,
     row_height: f32,
@@ -1427,9 +1453,19 @@ impl TableDelegate for ResultsTableDelegate<'_> {
             let value = result_column_text(result, &column.key);
             if column.key == "name" {
                 let path = result.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-                let response = ui.add(
-                    egui::Label::new(display_text(value)).truncate().sense(egui::Sense::click())
-                );
+                let selected = self.selected_paths.contains(&path);
+                let response = ui.selectable_label(selected, display_text(value));
+                if response.clicked() && !path.is_empty() {
+                    let additive = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
+                    if additive {
+                        if !self.selected_paths.insert(path.clone()) {
+                            self.selected_paths.remove(&path);
+                        }
+                    } else {
+                        self.selected_paths.clear();
+                        self.selected_paths.insert(path.clone());
+                    }
+                }
                 if response.double_clicked() && !path.is_empty() {
                     open_path_in_default_app(path.clone());
                 }
@@ -1444,6 +1480,12 @@ impl TableDelegate for ResultsTableDelegate<'_> {
                         if self.arabic { "نسخ المسار الكامل" } else { "Copy full path" }
                     ))).clicked() {
                         ui.ctx().copy_text(path.clone());
+                        ui.close_menu();
+                    }
+                    if !self.selected_paths.is_empty() && ui.button(display_text(
+                        if self.arabic { "نسخ مسارات المحدد" } else { "Copy selected paths" }
+                    )).clicked() {
+                        ui.ctx().copy_text(self.selected_paths.iter().cloned().collect::<Vec<_>>().join("\n"));
                         ui.close_menu();
                     }
                 });
@@ -2405,7 +2447,7 @@ fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod rtl_text_tests {
-    use super::{display_text, filter_field_label, filter_operator_label, sort_field_label, search_profile_query, SearchCondition, SearchProfile, UiSettings};
+    use super::{display_text, filter_field_label, filter_operator_label, sort_field_label, search_profile_query, FilterNode, SearchCondition, SearchProfile, UiSettings};
 
     #[test]
     fn advanced_search_builder_supports_nested_boolean_expressions() {
@@ -2424,11 +2466,58 @@ mod rtl_text_tests {
     }
 
     #[test]
+    fn visual_filter_tree_serializes_nested_groups_and_not_conditions() {
+        let profile = SearchProfile {
+            conditions: Vec::new(),
+            join_with_or: false,
+            use_expression: false,
+            expression: String::new(),
+            use_visual_groups: true,
+            filter_tree: Some(FilterNode::Group {
+                join_with_or: false,
+                children: vec![
+                    FilterNode::Condition(SearchCondition {
+                        field: "name".into(), operator: "contains".into(),
+                        value: "holiday video".into(), enabled: true,
+                    }),
+                    FilterNode::Group {
+                        join_with_or: true,
+                        children: vec![
+                            FilterNode::Condition(SearchCondition {
+                                field: "extension".into(), operator: "is".into(),
+                                value: "mkv".into(), enabled: true,
+                            }),
+                            FilterNode::Condition(SearchCondition {
+                                field: "extension".into(), operator: "is".into(),
+                                value: "mp4".into(), enabled: true,
+                            }),
+                        ],
+                    },
+                    FilterNode::Not {
+                        child: Box::new(FilterNode::Condition(SearchCondition {
+                            field: "extension".into(), operator: "is".into(),
+                            value: "part".into(), enabled: true,
+                        })),
+                    },
+                ],
+            }),
+        };
+        let query = search_profile_query(&profile).unwrap();
+        assert_eq!(
+            query,
+            r#"(name~"holiday video" AND (ext:mkv OR ext:mp4) AND NOT (ext:part))"#
+        );
+        assert!(deep_search::query::parse_query(&query).is_ok());
+    }
+
+    #[test]
     fn legacy_search_profiles_load_without_expression_fields() {
         let profile: SearchProfile = serde_json::from_str(
             r#"{"conditions":[],"join_with_or":false}"#,
         ).unwrap();
         assert!(!profile.use_expression);
+        assert!(!profile.use_visual_groups);
+        assert!(profile.filter_tree.is_none());
         assert!(profile.expression.is_empty());
     }
 
