@@ -57,6 +57,10 @@ struct SearchProfile {
     conditions: Vec<SearchCondition>,
     #[serde(default)]
     join_with_or: bool,
+    #[serde(default)]
+    use_expression: bool,
+    #[serde(default)]
+    expression: String,
 }
 
 fn default_search_profile() -> SearchProfile {
@@ -68,6 +72,8 @@ fn default_search_profile() -> SearchProfile {
             enabled: true,
         }],
         join_with_or: false,
+        use_expression: false,
+        expression: String::new(),
     }
 }
 
@@ -489,6 +495,22 @@ impl DeepSearchApp {
                 }
             });
             ui.horizontal(|ui| {
+                ui.label(display_text(if self.arabic { "طريقة بناء البحث" } else { "Search builder mode" }));
+                changed |= ui.checkbox(&mut profile.use_expression,
+                    display_text(if self.arabic { "تعبير متقدم بأقواس ومجموعات متداخلة" } else { "Advanced expression with nested groups" })).changed();
+            });
+            if profile.use_expression {
+                ui.label(display_text(if self.arabic {
+                    "استخدم AND وOR وNOT والأقواس لتجميع الشروط. مثال: (type:video OR type:audio) AND (size>=1GB OR duration>=10m)"
+                } else {
+                    "Use AND, OR, NOT and parentheses to nest groups. Example: (type:video OR type:audio) AND (size>=1GB OR duration>=10m)"
+                }));
+                changed |= ui.add(egui::TextEdit::multiline(&mut profile.expression)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(3)
+                    .hint_text(display_text(if self.arabic { "اكتب تعبير البحث هنا..." } else { "Enter a nested search expression..." }))).changed();
+            } else {
+            ui.horizontal(|ui| {
                 ui.label(display_text(if self.arabic { "ربط الشروط" } else { "Combine conditions" }));
                 egui::ComboBox::from_id_salt("search_builder_join")
                     .selected_text(if profile.join_with_or { "OR" } else { "AND" })
@@ -576,10 +598,15 @@ impl DeepSearchApp {
                     save_as = true;
                 }
             });
+            }
             if let Some(query) = search_profile_query(&profile) {
+                let valid = deep_search::query::parse_query(&query).is_ok();
                 ui.label(display_text(format!("Query: {query}")));
+                if !valid {
+                    ui.colored_label(egui::Color32::LIGHT_RED, display_text(if self.arabic { "صيغة البحث غير صحيحة؛ راجع الأقواس والشروط." } else { "Invalid query syntax; check parentheses and conditions." }));
+                }
             } else {
-                ui.label(display_text(if self.arabic { "أضف شرطًا مفعّلًا بقيمة." } else { "Add an enabled condition with a value to preview the query." }));
+                ui.label(display_text(if self.arabic { "أضف شرطًا مفعّلًا بقيمة أو اكتب تعبيرًا متقدمًا." } else { "Add an enabled condition or enter an advanced expression." }));
             }
             });
 
@@ -603,10 +630,25 @@ impl DeepSearchApp {
         }
         if apply {
             if let Some(query) = search_profile_query(&profile) {
-                self.search_query = query;
-                self.search();
+                match deep_search::query::parse_query(&query) {
+                    Ok(_) => {
+                        self.search_query = query;
+                        self.search();
+                    }
+                    Err(error) => {
+                        self.message = if self.arabic {
+                            format!("صيغة البحث غير صحيحة: {error}")
+                        } else {
+                            format!("Invalid search expression: {error}")
+                        };
+                    }
+                }
             } else {
-                self.message = "Add at least one enabled search condition with a value.".to_owned();
+                self.message = if self.arabic {
+                    "أضف شرطًا مفعّلًا بقيمة أو اكتب تعبيرًا متقدمًا.".to_owned()
+                } else {
+                    "Add at least one enabled condition or enter an advanced expression.".to_owned()
+                };
             }
         }
     }
@@ -1579,6 +1621,10 @@ fn sort_field_label(field: &str, arabic: bool) -> &'static str {
 }
 
 fn search_profile_query(profile: &SearchProfile) -> Option<String> {
+    if profile.use_expression {
+        let expression = profile.expression.trim();
+        return (!expression.is_empty()).then(|| expression.to_owned());
+    }
     let conditions = profile.conditions.iter()
         .filter(|condition| condition.enabled && !condition.value.trim().is_empty())
         .map(|condition| {
@@ -2135,6 +2181,29 @@ mod rtl_text_tests {
     use super::{display_text, filter_field_label, filter_operator_label, sort_field_label, search_profile_query, SearchCondition, SearchProfile, UiSettings};
 
     #[test]
+    fn advanced_search_builder_supports_nested_boolean_expressions() {
+        let profile = SearchProfile {
+            conditions: Vec::new(),
+            join_with_or: false,
+            use_expression: true,
+            expression: r#"(type:video OR type:audio) AND (size>=1GB OR duration>=10m) AND NOT ext:part"#.into(),
+        };
+        let query = search_profile_query(&profile).unwrap();
+        assert_eq!(query, profile.expression);
+        assert!(deep_search::query::parse_query(&query).is_ok());
+        assert!(deep_search::query::parse_query("(type:video OR ext:mkv").is_err());
+    }
+
+    #[test]
+    fn legacy_search_profiles_load_without_expression_fields() {
+        let profile: SearchProfile = serde_json::from_str(
+            r#"{"conditions":[],"join_with_or":false}"#,
+        ).unwrap();
+        assert!(!profile.use_expression);
+        assert!(profile.expression.is_empty());
+    }
+
+    #[test]
     fn advanced_search_builder_generates_boolean_queries() {
         let profile = SearchProfile {
             conditions: vec![
@@ -2142,6 +2211,8 @@ mod rtl_text_tests {
                 SearchCondition { field: "size".into(), operator: "at least".into(), value: "1GB".into(), enabled: true },
             ],
             join_with_or: false,
+            use_expression: false,
+            expression: String::new(),
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2171,6 +2242,8 @@ mod rtl_text_tests {
                     enabled: true,
                 }],
                 join_with_or: false,
+                use_expression: false,
+                expression: String::new(),
             };
             assert_eq!(search_profile_query(&profile).as_deref(), Some(expected),
                 "unexpected query for {field} {operator}");
@@ -2185,6 +2258,8 @@ mod rtl_text_tests {
                 SearchCondition { field: "extension".into(), operator: "is".into(), value: "tmp".into(), enabled: false },
             ],
             join_with_or: false,
+            use_expression: false,
+            expression: String::new(),
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2200,6 +2275,8 @@ mod rtl_text_tests {
                 SearchCondition { field: "fps".into(), operator: "at least".into(), value: "60".into(), enabled: true },
             ],
             join_with_or: false,
+            use_expression: false,
+            expression: String::new(),
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2217,6 +2294,8 @@ mod rtl_text_tests {
                 enabled: true,
             }],
             join_with_or: false,
+            use_expression: false,
+            expression: String::new(),
         };
         assert_eq!(
             search_profile_query(&profile).as_deref(),
@@ -2232,6 +2311,8 @@ mod rtl_text_tests {
                 SearchCondition { field: "path".into(), operator: "contains".into(), value: "ignored".into(), enabled: false },
             ],
             join_with_or: true,
+            use_expression: false,
+            expression: String::new(),
         };
         assert!(search_profile_query(&profile).is_none());
     }
