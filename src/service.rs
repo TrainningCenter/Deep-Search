@@ -1092,4 +1092,35 @@ mod tests {
         assert!(!event_is_database_internal(&user_file_event, &database));
     }
 
+
+    #[test]
+    fn trash_operation_rejects_directories_and_files_outside_indexed_roots() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-service-trash-{}-{unique}", std::process::id()
+        ));
+        let root = base.join("indexed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let indexed_directory = root.join("folder");
+        let outside_file = outside.join("keep.txt");
+        std::fs::create_dir_all(&indexed_directory).unwrap();
+        std::fs::write(&outside_file, b"must remain untouched").unwrap();
+
+        let engine = SearchEngine::open(base.join("index.sqlite")).unwrap();
+        let indexed = engine.index_paths(&[root.as_path()]);
+        assert_eq!(indexed.errors, 0);
+
+        assert!(trash_indexed_file(&engine, &indexed_directory).is_err());
+        assert!(trash_indexed_file(&engine, &outside_file).is_err());
+        assert!(indexed_directory.is_dir());
+        assert_eq!(std::fs::read(&outside_file).unwrap(), b"must remain untouched");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
 }
