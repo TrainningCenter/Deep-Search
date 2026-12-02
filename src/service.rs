@@ -483,6 +483,8 @@ fn rename_indexed_file(
     let name = Path::new(new_name);
     let mut components = name.components();
     if new_name.trim().is_empty()
+        || new_name.contains('/')
+        || new_name.contains(char::from(92))
         || components.next().is_none()
         || components.next().is_some()
         || !matches!(name.components().next(), Some(Component::Normal(_)))
@@ -516,6 +518,70 @@ fn rename_indexed_file(
     }
     std::fs::rename(&source, &destination)?;
     Ok(destination)
+}
+
+/// Move one indexed regular file to the operating system trash. Never permanently deletes.
+fn trash_indexed_file(engine: &SearchEngine, requested_path: &Path) -> Result<(), Box<dyn Error>> {
+    use std::process::Command;
+    let source = std::fs::canonicalize(requested_path)?;
+    if !source.is_file() {
+        return Err("Only existing regular files can be moved to trash".into());
+    }
+    let mut allowed = false;
+    for root in engine.index_roots()? {
+        if let Ok(root) = std::fs::canonicalize(root) {
+            if source.starts_with(root) { allowed = true; break; }
+        }
+    }
+    if !allowed {
+        return Err("The file is outside all configured indexing locations".into());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for (program, args) in [
+            ("gio", vec!["trash", "--"]),
+            ("kioclient6", vec!["move"]),
+            ("kioclient5", vec!["move"]),
+        ] {
+            let result = if program == "gio" {
+                Command::new(program).args(args).arg(&source).status()
+            } else {
+                Command::new(program).args(args).arg(&source).arg("trash:/").status()
+            };
+            match result {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        return Err("No supported trash utility found; the file was not deleted".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("osascript")
+            .args(["-e", "on run argv", "-e", "tell application \"Finder\" to delete POSIX file (item 1 of argv)", "-e", "end run"])
+            .arg(&source)
+            .status()?;
+        if status.success() { return Ok(()); }
+        return Err("Finder could not move the file to Trash".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($args[0], [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)";
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .arg(&source)
+            .status()?;
+        if status.success() { return Ok(()); }
+        return Err("Windows could not move the file to the Recycle Bin".into());
+    }
+
+    #[allow(unreachable_code)]
+    Err("Trash operation is unsupported on this platform".into())
 }
 
 fn handle_request(input: &str, engine: &SearchEngine) -> Value {
@@ -572,6 +638,22 @@ fn handle_request_with_context(
                     "path": renamed.to_string_lossy(),
                     "name": renamed.file_name().unwrap_or_default().to_string_lossy()
                 }))
+            },
+            "trash_files" => {
+                let paths = request.get("paths").and_then(Value::as_array)
+                    .ok_or("Missing array field: paths")?;
+                if paths.is_empty() { return Err("At least one file path is required".into()); }
+                if paths.len() > 500 { return Err("A maximum of 500 files can be moved at once".into()); }
+                let mut moved = 0_u64;
+                let mut failures = Vec::new();
+                for value in paths {
+                    let path = value.as_str().ok_or("Every path must be a string")?;
+                    match trash_indexed_file(engine, Path::new(path)) {
+                        Ok(()) => moved += 1,
+                        Err(error) => failures.push(json!({"path": path, "error": error.to_string()})),
+                    }
+                }
+                Ok(json!({"moved": moved, "failed": failures.len(), "failures": failures}))
             },
             "pause_indexing" => {
                 engine.set_indexing_paused(true);

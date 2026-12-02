@@ -264,6 +264,7 @@ struct DeepSearchApp {
     service_address: String,
     search_query: String,
     rename_name: String,
+    confirm_trash_open: bool,
     roots: String,
     sort_field: String,
     descending: bool,
@@ -310,6 +311,7 @@ impl Default for DeepSearchApp {
             service_address: settings.service_address.clone(),
             search_query: String::new(),
             rename_name: String::new(),
+            confirm_trash_open: false,
             roots: String::new(),
             sort_field: "name".to_owned(),
             descending: false,
@@ -967,6 +969,27 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
         });
     }
 
+    fn trash_selected_files(&mut self) {
+        if self.selected_paths.is_empty() || self.service_busy { return; }
+        let paths = self.selected_paths.iter().cloned().collect::<Vec<_>>();
+        let count = paths.len();
+        let client = self.client();
+        let sender = self.sender.clone();
+        self.service_busy = true;
+        self.message = if self.arabic { "جارٍ نقل الملفات إلى سلة المحذوفات…".into() } else { format!("Moving {count} file(s) to system trash…") };
+        thread::spawn(move || {
+            let message = match client.trash_files(&paths) {
+                Ok(value) => {
+                    let moved = value.get("moved").and_then(Value::as_u64).unwrap_or(0);
+                    let failed = value.get("failed").and_then(Value::as_u64).unwrap_or(0);
+                    UiMessage::FileOperation { success: moved > 0, detail: format!("{moved} moved to trash; {failed} failed") }
+                }
+                Err(error) => UiMessage::FileOperation { success: false, detail: error.to_string() },
+            };
+            let _ = sender.send(message);
+        });
+    }
+
     fn set_root_enabled(&mut self, path: String, enabled: bool) {
         let client = self.client();
         let sender = self.sender.clone();
@@ -1391,6 +1414,9 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                     for path in self.selected_paths.iter().cloned() {
                         open_path_in_default_app(path);
                     }
+                }
+                if ui.add_enabled(!self.service_busy, egui::Button::new(display_text(if self.arabic { "نقل إلى سلة المحذوفات" } else { "Move to Trash" }))).clicked() {
+                    self.confirm_trash_open = true;
                 }
                 if self.selected_paths.len() == 1 {
                     ui.separator();
@@ -1830,6 +1856,37 @@ impl eframe::App for DeepSearchApp {
                 .show(ctx, |ui| {
                     ui.label(display_text(if self.arabic { "يمكنك ضبط سلوك شريط النظام من لوحة إعدادات التطبيق." } else { "Configure tray visibility and close-to-tray behavior in the application settings panel." }));
                 });
+        }
+
+        if self.confirm_trash_open {
+            let count = self.selected_paths.len();
+            let mut confirm = false;
+            let mut dialog_open = self.confirm_trash_open;
+            egui::Window::new(display_text(if self.arabic { "تأكيد نقل الملفات" } else { "Confirm move to Trash" }))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut dialog_open)
+                .show(ctx, |ui| {
+                    ui.label(display_text(if self.arabic {
+                        format!("سيتم نقل {count} ملف إلى سلة المحذوفات ويمكن استعادتها منها.")
+                    } else {
+                        format!("Move {count} selected file(s) to the system trash? They can usually be restored from there.")
+                    }));
+                    ui.horizontal(|ui| {
+                        if ui.button(display_text(if self.arabic { "نقل" } else { "Move to Trash" })).clicked() {
+                            confirm = true;
+                            dialog_open = false;
+                        }
+                        if ui.button(display_text(if self.arabic { "إلغاء" } else { "Cancel" })).clicked() {
+                            dialog_open = false;
+                        }
+                    });
+                });
+            self.confirm_trash_open = dialog_open;
+            if confirm {
+                self.confirm_trash_open = false;
+                self.trash_selected_files();
+            }
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {

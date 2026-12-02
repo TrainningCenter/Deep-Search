@@ -59,6 +59,10 @@ impl ServiceClient {
     pub fn rename_file(&self, path: &str, new_name: &str) -> Result<Value, Box<dyn Error>> {
         self.request(json!({"command": "rename_file", "path": path, "new_name": new_name}))
     }
+    
+    pub fn trash_files(&self, paths: &[String]) -> Result<Value, Box<dyn Error>> {
+        self.request(json!({"command": "trash_files", "paths": paths}))
+    }
 
     /// Fetches every match automatically and reports each completed transport batch.
     /// The batch size is an internal transport detail, never a cap on total matches.
