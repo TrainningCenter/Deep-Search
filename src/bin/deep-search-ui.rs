@@ -1861,6 +1861,7 @@ impl eframe::App for DeepSearchApp {
         if self.confirm_trash_open {
             let count = self.selected_paths.len();
             let mut confirm = false;
+            let mut close_dialog = false;
             let mut dialog_open = self.confirm_trash_open;
             egui::Window::new(display_text(if self.arabic { "تأكيد نقل الملفات" } else { "Confirm move to Trash" }))
                 .collapsible(false)
@@ -1875,13 +1876,14 @@ impl eframe::App for DeepSearchApp {
                     ui.horizontal(|ui| {
                         if ui.button(display_text(if self.arabic { "نقل" } else { "Move to Trash" })).clicked() {
                             confirm = true;
-                            dialog_open = false;
+                            close_dialog = true;
                         }
                         if ui.button(display_text(if self.arabic { "إلغاء" } else { "Cancel" })).clicked() {
-                            dialog_open = false;
+                            close_dialog = true;
                         }
                     });
                 });
+            if close_dialog { dialog_open = false; }
             self.confirm_trash_open = dialog_open;
             if confirm {
                 self.confirm_trash_open = false;
