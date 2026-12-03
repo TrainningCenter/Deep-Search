@@ -1812,6 +1812,11 @@ impl eframe::App for DeepSearchApp {
                     }));
                 }
                 if let Some(current_threads) = self.indexing_threads {
+                    let auto_option_label = if self.arabic {
+                        "تلقائي".to_owned()
+                    } else {
+                        format!("Auto ({} workers)", self.indexing_workers)
+                    };
                     let mut selected_threads = current_threads;
                     ui.horizontal(|ui| {
                         ui.label(display_text(if self.arabic { "عمّال الفهرسة" } else { "Indexing workers" }));
@@ -1825,9 +1830,7 @@ impl eframe::App for DeepSearchApp {
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
                                         &mut selected_threads, 0,
-                                        display_text(if self.arabic { "تلقائي" } else {
-                                            &format!("Auto ({} workers)", self.indexing_workers)
-                                        }),
+                                        display_text(&auto_option_label),
                                     );
                                     for count in 1..=self.available_parallelism {
                                         ui.selectable_value(
