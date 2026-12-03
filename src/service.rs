@@ -78,7 +78,7 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
                 let indexing_pool = Arc::clone(&indexing_pool);
                 let search_priority = Arc::clone(&search_priority);
                 client_threads.push(thread::spawn(move || {
-                    let engine = match SearchEngine::connect_existing_with_shared_state(
+                    let engine = match SearchEngine::connect_existing_with_shared_state_and_priority(
                         &database_path, indexing_paused, indexing_pool, search_priority,
                     ) {
                         Ok(engine) => engine,
@@ -262,7 +262,7 @@ fn spawn_filesystem_watcher(
 ) -> mpsc::Sender<PathBuf> {
     let (root_sender, root_receiver) = mpsc::channel::<PathBuf>();
     thread::spawn(move || {
-        let engine = match SearchEngine::connect_existing_with_shared_state(
+        let engine = match SearchEngine::connect_existing_with_shared_state_and_priority(
             &database_path, indexing_paused, indexing_pool, search_priority,
         ) {
             Ok(engine) => engine,

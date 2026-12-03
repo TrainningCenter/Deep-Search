@@ -145,9 +145,22 @@ impl SearchEngine {
         })
     }
 
+    /// Backwards-compatible constructor that shares pause and worker-pool
+    /// state while keeping search priority local to this engine.
+    pub fn connect_existing_with_shared_state<P: AsRef<Path>>(
+        database_path: P,
+        indexing_paused: Arc<AtomicBool>,
+        indexing_pool: Arc<IndexingPool>,
+    ) -> Result<Self> {
+        Self::connect_existing_with_shared_state_and_priority(
+            database_path, indexing_paused, indexing_pool,
+            Arc::new(SearchPriority::new()),
+        )
+    }
+
     /// Connect to an initialized database and share indexing, pause, and
     /// foreground-search priority state with the other service workers.
-    pub fn connect_existing_with_shared_state<P: AsRef<Path>>(
+    pub fn connect_existing_with_shared_state_and_priority<P: AsRef<Path>>(
         database_path: P,
         indexing_paused: Arc<AtomicBool>,
         indexing_pool: Arc<IndexingPool>,
@@ -569,7 +582,7 @@ mod content_indexing_tests {
         ).unwrap();
         let shared_pool = first.indexing_pool();
         let shared_search_priority = first.search_priority();
-        let second = SearchEngine::connect_existing_with_shared_state(
+        let second = SearchEngine::connect_existing_with_shared_state_and_priority(
             &database_path, paused, Arc::clone(&shared_pool),
             Arc::clone(&shared_search_priority),
         ).unwrap();
@@ -606,7 +619,7 @@ mod content_indexing_tests {
         let first = SearchEngine::connect_existing_with_indexing_state(
             &database_path, Arc::clone(&paused),
         ).unwrap();
-        let second = SearchEngine::connect_existing_with_shared_state(
+        let second = SearchEngine::connect_existing_with_shared_state_and_priority(
             &database_path, paused, first.indexing_pool(), first.search_priority(),
         ).unwrap();
         let pool = first.indexing_pool();
