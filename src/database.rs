@@ -1271,7 +1271,6 @@ mod database_tests {
     }
 
     #[test]
-    #[test]
     fn migrates_legacy_schema_and_preserves_searchable_content_after_reopen() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1321,6 +1320,7 @@ mod database_tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
     fn search_snapshot_revision_changes_when_content_or_media_changes() {
         use crate::media::MediaMetadata;
 
