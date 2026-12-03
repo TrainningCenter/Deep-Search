@@ -901,6 +901,39 @@ Escaped: \{literal\} and \~ space.}"#;
     }
 
     #[test]
+    fn archive_budget_enforces_entry_and_expanded_byte_limits() {
+        let mut budget = ArchiveBudget::default();
+        for _ in 0..MAX_ARCHIVE_ENTRIES {
+            budget.consume(0).expect("entry within the configured limit");
+        }
+        assert!(budget.consume(0).is_none());
+
+        let mut byte_budget = ArchiveBudget::default();
+        byte_budget.consume(MAX_ARCHIVE_UNCOMPRESSED_SIZE).unwrap();
+        assert!(byte_budget.consume(1).is_none());
+    }
+
+    #[test]
+    fn archive_budget_rejects_integer_overflow() {
+        let mut budget = ArchiveBudget {
+            entries: 0,
+            uncompressed_bytes: u64::MAX,
+        };
+        assert!(budget.consume(1).is_none());
+        assert_eq!(budget.entries, 1);
+        assert_eq!(budget.uncompressed_bytes, u64::MAX);
+    }
+
+    #[test]
+    fn archive_text_append_respects_utf8_boundaries_and_output_cap() {
+        let mut output = "x".repeat(MAX_EXTRACTED_TEXT_SIZE - 1);
+        append_archive_text(&mut output, "مرحبا");
+        assert_eq!(output.len(), MAX_EXTRACTED_TEXT_SIZE);
+        assert!(output.is_char_boundary(output.len()));
+        assert!(output.ends_with('x'));
+    }
+
+    #[test]
     fn limits_extracted_text_without_splitting_utf8() {
         let text = "أ".repeat(MAX_EXTRACTED_TEXT_SIZE / 2 + 10);
         let limited = limit_text(text).unwrap();

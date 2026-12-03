@@ -1,8 +1,0 @@
-.git
-.github
-target
-dist
-README.md
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
