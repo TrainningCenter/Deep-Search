@@ -20,7 +20,7 @@ enum UiMessage {
     ServiceState { active: Option<bool>, enabled: Option<bool>, detail: String },
     ServiceAction { action: String, success: bool, detail: String },
     ServiceLogoutSetting { enabled: bool, success: bool, detail: String },
-    IndexingThreads { threads: usize, success: bool, detail: String },
+    IndexingThreads { threads: usize, workers: usize, success: bool, detail: String },
     RootSetting { success: bool, detail: String },
     IndexingPause { paused: bool, success: bool, detail: String },
     FileOperation { success: bool, detail: String },
@@ -286,6 +286,7 @@ struct DeepSearchApp {
     indexing_paused: Option<bool>,
     stop_on_logout: Option<bool>,
     indexing_threads: Option<usize>,
+    indexing_workers: usize,
     available_parallelism: usize,
     logout_detection_available: Option<bool>,
     service_detail: String,
@@ -335,6 +336,7 @@ impl Default for DeepSearchApp {
             indexing_paused: None,
             stop_on_logout: None,
             indexing_threads: None,
+            indexing_workers: 1,
             available_parallelism: 1,
             logout_detection_available: None,
             service_detail: "Checking system service status…".to_owned(),
@@ -1053,14 +1055,14 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                 Ok(value) => UiMessage::IndexingThreads {
                     threads: value.get("indexing_threads").and_then(Value::as_u64)
                         .and_then(|value| usize::try_from(value).ok()).unwrap_or(threads),
+                    workers: value.get("indexing_workers").and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok()).unwrap_or(1),
                     success: true,
-                    detail: format!(
-                        "Indexing worker limit saved ({}).",
-                        value.get("indexing_workers").and_then(Value::as_u64).unwrap_or(0)
-                    ),
+                    detail: "Indexing worker limit saved.".to_owned(),
                 },
                 Err(error) => UiMessage::IndexingThreads {
                     threads,
+                    workers: 0,
                     success: false,
                     detail: error.to_string(),
                 },
@@ -1153,6 +1155,8 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                     self.stop_on_logout = status.get("stop_on_logout").and_then(Value::as_bool);
                     self.indexing_threads = status.get("indexing_threads").and_then(Value::as_u64)
                         .and_then(|value| usize::try_from(value).ok());
+                    self.indexing_workers = status.get("indexing_workers").and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok()).unwrap_or(1);
                     self.available_parallelism = status.get("available_parallelism")
                         .and_then(Value::as_u64).and_then(|value| usize::try_from(value).ok())
                         .unwrap_or(1).clamp(1, 256);
@@ -1249,10 +1253,11 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         self.service_detail = format!("Could not update logout preference: {detail}");
                     }
                 }
-                UiMessage::IndexingThreads { threads, success, detail } => {
+                UiMessage::IndexingThreads { threads, workers, success, detail } => {
                     self.service_busy = false;
                     if success {
                         self.indexing_threads = Some(threads);
+                        self.indexing_workers = workers;
                         self.service_detail = detail;
                     } else {
                         self.service_detail = format!("Could not change indexing worker limit: {detail}");
@@ -1809,27 +1814,29 @@ impl eframe::App for DeepSearchApp {
                 if let Some(current_threads) = self.indexing_threads {
                     let mut selected_threads = current_threads;
                     ui.horizontal(|ui| {
-                        ui.label(display_text(if self.arabic { "أنوية الفهرسة" } else { "Indexing CPU threads" }));
-                        egui::ComboBox::from_id_salt("indexing_thread_limit")
-                            .selected_text(display_text(if current_threads == 0 {
-                                format!("Auto ({} workers)", self.available_parallelism)
-                            } else {
-                                format!("{current_threads} {}", if self.arabic { "عامل" } else { "workers" })
-                            }))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut selected_threads, 0,
-                                    display_text(if self.arabic { "تلقائي" } else {
-                                        &format!("Auto ({} workers)", self.available_parallelism)
-                                    }),
-                                );
-                                for count in 1..=self.available_parallelism {
+                        ui.label(display_text(if self.arabic { "عمّال الفهرسة" } else { "Indexing workers" }));
+                        ui.add_enabled_ui(!self.service_busy, |ui| {
+                            egui::ComboBox::from_id_salt("indexing_thread_limit")
+                                .selected_text(display_text(if current_threads == 0 {
+                                    format!("Auto ({} workers)", self.indexing_workers)
+                                } else {
+                                    format!("{current_threads} {}", if self.arabic { "عمّال" } else { "workers" })
+                                }))
+                                .show_ui(ui, |ui| {
                                     ui.selectable_value(
-                                        &mut selected_threads, count,
-                                        display_text(format!("{count} {}", if self.arabic { "عامل" } else { "workers" })),
+                                        &mut selected_threads, 0,
+                                        display_text(if self.arabic { "تلقائي" } else {
+                                            &format!("Auto ({} workers)", self.indexing_workers)
+                                        }),
                                     );
-                                }
-                            });
+                                    for count in 1..=self.available_parallelism {
+                                        ui.selectable_value(
+                                            &mut selected_threads, count,
+                                            display_text(format!("{count} {}", if self.arabic { "عمّال" } else { "workers" })),
+                                        );
+                                    }
+                                });
+                        });
                     });
                     if selected_threads != current_threads && !self.service_busy {
                         self.set_indexing_threads(selected_threads);

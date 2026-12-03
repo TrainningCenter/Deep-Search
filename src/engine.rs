@@ -478,6 +478,39 @@ mod content_indexing_tests {
     }
 
     #[test]
+    fn worker_pool_changes_are_shared_by_all_service_engines() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-shared-index-pool-{}-{unique}", std::process::id()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let database_path = base.join("index.sqlite");
+        drop(SearchEngine::open(&database_path).unwrap());
+
+        let paused = Arc::new(AtomicBool::new(false));
+        let first = SearchEngine::connect_existing_with_indexing_state(
+            &database_path, Arc::clone(&paused),
+        ).unwrap();
+        let shared_pool = first.indexing_pool();
+        let second = SearchEngine::connect_existing_with_shared_state(
+            &database_path, paused, Arc::clone(&shared_pool),
+        ).unwrap();
+
+        first.set_indexing_threads(2).unwrap();
+        assert_eq!(second.indexing_threads().unwrap(), 2);
+        assert_eq!(shared_pool.configured_threads(), 2);
+        assert_eq!(second.indexing_pool().worker_count(), 2);
+
+        first.set_indexing_threads(0).unwrap();
+        assert_eq!(second.indexing_threads().unwrap(), 0);
+        assert!(second.indexing_pool().worker_count() >= 1);
+
+        drop(second);
+        drop(first);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn indexing_pool_uses_configured_worker_count_and_can_be_replaced() {
         let pool = IndexingPool::new(2).unwrap();
         assert_eq!(pool.configured_threads(), 2);
