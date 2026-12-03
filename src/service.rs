@@ -1,5 +1,5 @@
 use crate::database::{SearchSortDirection, SearchSortField};
-use crate::engine::{IndexingReport, SearchEngine};
+use crate::engine::{IndexingPool, IndexingReport, SearchEngine};
 use crate::query::parse_query;
 use serde_json::{json, Value};
 use std::error::Error;
@@ -22,6 +22,7 @@ const MAX_CLIENT_CONNECTIONS: usize = 64;
 pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
     let engine = SearchEngine::open(database_path)?;
     let initial_roots = engine.index_roots()?;
+    let indexing_pool = engine.indexing_pool();
     drop(engine);
 
     let index_lock = Arc::new(Mutex::new(()));
@@ -33,6 +34,7 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
         initial_roots,
         Arc::clone(&index_lock),
         Arc::clone(&indexing_paused),
+        Arc::clone(&indexing_pool),
     );
     // Only the dedicated Docker build enables bridge binding; runtime environment variables cannot bypass this guard.
     let container_mode = cfg!(feature = "container-bridge");
@@ -71,9 +73,10 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
                 let watch_roots = watch_roots.clone();
                 let index_lock = Arc::clone(&index_lock);
                 let indexing_paused = Arc::clone(&indexing_paused);
+                let indexing_pool = Arc::clone(&indexing_pool);
                 client_threads.push(thread::spawn(move || {
-                    let engine = match SearchEngine::connect_existing_with_indexing_state(
-                        &database_path, indexing_paused,
+                    let engine = match SearchEngine::connect_existing_with_shared_state(
+                        &database_path, indexing_paused, indexing_pool,
                     ) {
                         Ok(engine) => engine,
                         Err(error) => {
@@ -251,11 +254,12 @@ fn spawn_filesystem_watcher(
     initial_roots: Vec<PathBuf>,
     index_lock: Arc<Mutex<()>>,
     indexing_paused: Arc<AtomicBool>,
+    indexing_pool: Arc<IndexingPool>,
 ) -> mpsc::Sender<PathBuf> {
     let (root_sender, root_receiver) = mpsc::channel::<PathBuf>();
     thread::spawn(move || {
-        let engine = match SearchEngine::connect_existing_with_indexing_state(
-            &database_path, indexing_paused,
+        let engine = match SearchEngine::connect_existing_with_shared_state(
+            &database_path, indexing_paused, indexing_pool,
         ) {
             Ok(engine) => engine,
             Err(error) => {
@@ -607,6 +611,9 @@ fn handle_request_with_context(
                     "enabled": enabled
                 })).collect::<Vec<_>>(),
                 "stop_on_logout": engine.stop_on_logout()?,
+                "indexing_threads": engine.indexing_threads()?,
+                "indexing_workers": engine.indexing_pool().worker_count(),
+                "available_parallelism": SearchEngine::available_parallelism(),
                 "logout_detection_available": current_user_session_state().is_some(),
                 "indexing_paused": engine.is_indexing_paused(),
                 "version": crate::VERSION
@@ -616,6 +623,18 @@ fn handle_request_with_context(
                     .ok_or("Missing boolean field: enabled")?;
                 engine.set_stop_on_logout(enabled)?;
                 Ok(json!({"stop_on_logout": enabled}))
+            },
+            "set_indexing_threads" => {
+                let threads = request.get("threads").and_then(Value::as_u64)
+                    .ok_or("Missing non-negative integer field: threads")?;
+                let threads = usize::try_from(threads)
+                    .map_err(|_| "Thread count is outside the supported range")?;
+                engine.set_indexing_threads(threads)?;
+                Ok(json!({
+                    "indexing_threads": engine.indexing_threads()?,
+                    "indexing_workers": engine.indexing_pool().worker_count(),
+                    "available_parallelism": SearchEngine::available_parallelism()
+                }))
             },
             "set_root_enabled" => {
                 let path = request.get("path").and_then(Value::as_str)
@@ -1019,6 +1038,9 @@ mod tests {
         assert_eq!(response["ok"], true);
         assert_eq!(response["data"]["indexed_files"], 0);
         assert_eq!(response["data"]["stop_on_logout"], false);
+        assert_eq!(response["data"]["indexing_threads"], 0);
+        assert!(response["data"]["indexing_workers"].as_u64().unwrap() >= 1);
+        assert!(response["data"]["available_parallelism"].as_u64().unwrap() >= 1);
         assert_eq!(response["data"]["indexing_paused"], false);
         assert!(response["data"]["logout_detection_available"].is_boolean());
         assert_eq!(response["data"]["version"], crate::VERSION);
@@ -1057,6 +1079,20 @@ mod tests {
         assert_eq!(updated["data"]["stop_on_logout"], true);
         let refreshed = handle_request(r#"{"command":"status"}"#, &engine);
         assert_eq!(refreshed["data"]["stop_on_logout"], true);
+
+        let changed_threads = handle_request(
+            r#"{"command":"set_indexing_threads","threads":2}"#,
+            &engine,
+        );
+        assert_eq!(changed_threads["ok"], true);
+        assert_eq!(changed_threads["data"]["indexing_threads"], 2);
+        assert_eq!(changed_threads["data"]["indexing_workers"], 2);
+        let invalid_threads = handle_request(
+            r#"{"command":"set_indexing_threads","threads":999999}"#,
+            &engine,
+        );
+        assert_eq!(invalid_threads["ok"], false);
+        assert_eq!(engine.indexing_threads().unwrap(), 2);
 
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
