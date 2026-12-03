@@ -354,6 +354,9 @@ impl SearchEngine {
                     .collect()
             });
 
+            // Give a newly arrived foreground query a chance to run before
+            // the next indexing write batch.
+            wait_for_search_priority(&self.search_priority);
             if !extracted_batch.is_empty() {
                 let saved = extracted_batch.len() as u64;
                 let mut content_batch = Vec::with_capacity(extracted_batch.len());
@@ -382,6 +385,7 @@ impl SearchEngine {
         report.errors += scan.errors;
 
         if !indexing_failed && scan.errors == 0 && !scan.completed_roots.is_empty() {
+            wait_for_search_priority(&self.search_priority);
             match self.database.finish_scan(scan_id, &scan.completed_roots) {
                 Ok(removed) => report.files_removed = removed,
                 Err(_) => {
