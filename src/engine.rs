@@ -6,7 +6,7 @@ use crate::media::{extract_image_metadata, extract_media_metadata, is_supported_
 use rusqlite::Result;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, RwLock};
+use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, Mutex, RwLock};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ const MAX_INDEXING_THREADS: usize = 256;
 pub struct IndexingPool {
     pool: RwLock<Arc<ThreadPool>>,
     configured_threads: AtomicUsize,
+    update_lock: Mutex<()>,
 }
 
 impl IndexingPool {
@@ -46,6 +47,7 @@ impl IndexingPool {
         Ok(Self {
             pool: RwLock::new(Self::build(threads)?),
             configured_threads: AtomicUsize::new(threads),
+            update_lock: Mutex::new(()),
         })
     }
 
@@ -174,6 +176,10 @@ impl SearchEngine {
     }
 
     pub fn set_indexing_threads(&self, threads: usize) -> Result<()> {
+        // Serialize concurrent setting requests so the persisted value and the
+        // active pool can never be left representing different limits.
+        let _update_guard = self.indexing_pool.update_lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if threads > MAX_INDEXING_THREADS {
             return Err(rusqlite::Error::InvalidParameterName(format!(
                 "Indexing threads must be between 0 and {MAX_INDEXING_THREADS}"
