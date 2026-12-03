@@ -134,7 +134,7 @@ The desktop alpha currently provides automatic connection to the local service o
 - Advanced Search Builder supports multiple AND/OR conditions, enabling/disabling and reordering individual conditions, and saving named search layouts.
 - Media filters support duration (seconds, minutes, hours, clock notation), resolution presets and exact dimensions, and frame rate (including fractional rates such as 29.97), for example `duration>=90s`, `resolution:4K`, `resolution:1920x1080`, and `fps:>=59.94`.
 - Image metadata includes dimensions, detected format, and available EXIF camera make/model, capture time, and orientation; the Images view profile exposes these fields.
-- Incremental file indexing with batched SQLite writes and parallel CPU-based document extraction.
+- Incremental file indexing with batched SQLite writes and parallel CPU-based document extraction. Foreground searches preempt background extraction at file boundaries across all local service connections; extraction yields briefly while searches are active.
 - Persistent indexing roots and automatic filesystem change monitoring (create, modify, rename, delete) with debounced targeted refreshes; a 10-minute reconciliation pass catches missed events and changes on filesystems with limited notification support.
 - SQLite-backed metadata storage and full-text content search (FTS5).
 - Search by file name, path, content, extension, file category, and size range.

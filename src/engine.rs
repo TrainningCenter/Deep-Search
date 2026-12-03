@@ -78,11 +78,55 @@ impl IndexingPool {
     }
 }
 
+/// Shared activity counter used to give foreground searches priority over
+/// background file extraction across every service connection.
+pub struct SearchPriority {
+    active_searches: AtomicUsize,
+}
+
+struct SearchPriorityGuard<'a> {
+    priority: &'a SearchPriority,
+}
+
+impl SearchPriority {
+    pub fn new() -> Self {
+        Self { active_searches: AtomicUsize::new(0) }
+    }
+
+    fn enter(&self) -> SearchPriorityGuard<'_> {
+        self.active_searches.fetch_add(1, Ordering::AcqRel);
+        SearchPriorityGuard { priority: self }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active_searches.load(Ordering::Acquire) > 0
+    }
+}
+
+impl Default for SearchPriority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for SearchPriorityGuard<'_> {
+    fn drop(&mut self) {
+        self.priority.active_searches.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn wait_for_search_priority(priority: &SearchPriority) {
+    while priority.is_active() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub struct SearchEngine {
     database: Database,
     database_path: PathBuf,
     indexing_paused: Arc<AtomicBool>,
     indexing_pool: Arc<IndexingPool>,
+    search_priority: Arc<SearchPriority>,
 }
 
 impl SearchEngine {
@@ -97,20 +141,24 @@ impl SearchEngine {
             database, database_path,
             indexing_paused: Arc::new(AtomicBool::new(false)),
             indexing_pool,
+            search_priority: Arc::new(SearchPriority::new()),
         })
     }
 
-    /// Connect to an initialized database and share indexing state and the
-    /// replaceable worker pool with other service workers.
+    /// Connect to an initialized database and share indexing, pause, and
+    /// foreground-search priority state with the other service workers.
     pub fn connect_existing_with_shared_state<P: AsRef<Path>>(
         database_path: P,
         indexing_paused: Arc<AtomicBool>,
         indexing_pool: Arc<IndexingPool>,
+        search_priority: Arc<SearchPriority>,
     ) -> Result<Self> {
         let requested_path = database_path.as_ref().to_path_buf();
         let database = Database::connect_existing(&requested_path)?;
         let database_path = std::fs::canonicalize(&requested_path).unwrap_or(requested_path);
-        Ok(Self { database, database_path, indexing_paused, indexing_pool })
+        Ok(Self {
+            database, database_path, indexing_paused, indexing_pool, search_priority,
+        })
     }
 
     /// Compatibility constructor for independent engine users and tests.
@@ -124,7 +172,10 @@ impl SearchEngine {
         let indexing_pool = Arc::new(IndexingPool::new(threads)
             .map_err(rusqlite::Error::InvalidParameterName)?);
         let database_path = std::fs::canonicalize(&requested_path).unwrap_or(requested_path);
-        Ok(Self { database, database_path, indexing_paused, indexing_pool })
+        Ok(Self {
+            database, database_path, indexing_paused, indexing_pool,
+            search_priority: Arc::new(SearchPriority::new()),
+        })
     }
 
     /// Connect to an initialized database without sharing pause state.
@@ -165,6 +216,10 @@ impl SearchEngine {
 
     pub fn indexing_pool(&self) -> Arc<IndexingPool> {
         Arc::clone(&self.indexing_pool)
+    }
+
+    pub fn search_priority(&self) -> Arc<SearchPriority> {
+        Arc::clone(&self.search_priority)
     }
 
     pub fn indexing_threads(&self) -> Result<usize> {
@@ -266,9 +321,11 @@ impl SearchEngine {
                 return false;
             }
 
+            let search_priority = Arc::clone(&self.search_priority);
             let extracted_batch: Vec<_> = self.indexing_pool.install(|| {
                 changed_files.into_par_iter()
                     .map(|file| {
+                        wait_for_search_priority(&search_priority);
                         let content = extract_text(&file.path, file.size_bytes);
                         let media = if is_supported_image_extension(file.extension.as_deref()) {
                             extract_image_metadata(&file.path, file.extension.as_deref())
@@ -351,6 +408,7 @@ impl SearchEngine {
     }
 
     pub fn search(&self, expression: &SearchExpression) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search(expression)
     }
 
@@ -362,6 +420,7 @@ impl SearchEngine {
         limit: u32,
         offset: u64,
     ) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_page(expression, limit, offset)
     }
 
@@ -373,6 +432,7 @@ impl SearchEngine {
         sort_field: SearchSortField,
         sort_direction: SearchSortDirection,
     ) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_page_sorted(
             expression, limit, offset, sort_field, sort_direction,
         )
@@ -386,20 +446,24 @@ impl SearchEngine {
         sort_field: SearchSortField,
         sort_direction: SearchSortDirection,
     ) -> Result<(u64, Vec<SearchResult>, u64)> {
+        let _priority = self.search_priority.enter();
         self.database.search_page_sorted_snapshot(
             expression, limit, offset, sort_field, sort_direction,
         )
     }
 
     pub fn count_search_results(&self, expression: &SearchExpression) -> Result<u64> {
+        let _priority = self.search_priority.enter();
         self.database.count_search_results(expression)
     }
 
     pub fn search_content(&self, term: &str) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_content(term)
     }
 
     pub fn search_by_name(&self, term: &str) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_by_name(term)
     }
 
@@ -407,6 +471,7 @@ impl SearchEngine {
         &self,
         extension: &str,
     ) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_by_extension(extension)
     }
 
@@ -415,6 +480,7 @@ impl SearchEngine {
         min_bytes: Option<u64>,
         max_bytes: Option<u64>,
     ) -> Result<Vec<SearchResult>> {
+        let _priority = self.search_priority.enter();
         self.database.search_by_size_range(min_bytes, max_bytes)
     }
 }
@@ -498,9 +564,15 @@ mod content_indexing_tests {
             &database_path, Arc::clone(&paused),
         ).unwrap();
         let shared_pool = first.indexing_pool();
+        let shared_search_priority = first.search_priority();
         let second = SearchEngine::connect_existing_with_shared_state(
             &database_path, paused, Arc::clone(&shared_pool),
+            Arc::clone(&shared_search_priority),
         ).unwrap();
+        let search_guard = shared_search_priority.enter();
+        assert!(second.search_priority.is_active());
+        drop(search_guard);
+        assert!(!second.search_priority.is_active());
 
         first.set_indexing_threads(2).unwrap();
         assert_eq!(second.indexing_threads().unwrap(), 2);
@@ -531,7 +603,7 @@ mod content_indexing_tests {
             &database_path, Arc::clone(&paused),
         ).unwrap();
         let second = SearchEngine::connect_existing_with_shared_state(
-            &database_path, paused, first.indexing_pool(),
+            &database_path, paused, first.indexing_pool(), first.search_priority(),
         ).unwrap();
         let pool = first.indexing_pool();
 
@@ -547,6 +619,25 @@ mod content_indexing_tests {
         assert_eq!(pool.worker_count(), persisted);
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn foreground_search_priority_pauses_background_extraction_until_queries_finish() {
+        let priority = Arc::new(SearchPriority::new());
+        let first = priority.enter();
+        assert!(priority.is_active());
+
+        let worker_priority = Arc::clone(&priority);
+        let worker = std::thread::spawn(move || wait_for_search_priority(&worker_priority));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!worker.is_finished(), "indexing must yield while a search is active");
+
+        let second = priority.enter();
+        drop(first);
+        assert!(priority.is_active(), "a concurrent search must keep indexing paused");
+        drop(second);
+        worker.join().unwrap();
+        assert!(!priority.is_active());
     }
 
     #[test]

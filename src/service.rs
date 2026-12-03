@@ -1,5 +1,5 @@
 use crate::database::{SearchSortDirection, SearchSortField};
-use crate::engine::{IndexingPool, IndexingReport, SearchEngine};
+use crate::engine::{IndexingPool, IndexingReport, SearchEngine, SearchPriority};
 use crate::query::parse_query;
 use serde_json::{json, Value};
 use std::error::Error;
@@ -23,6 +23,7 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
     let engine = SearchEngine::open(database_path)?;
     let initial_roots = engine.index_roots()?;
     let indexing_pool = engine.indexing_pool();
+    let search_priority = engine.search_priority();
     drop(engine);
 
     let index_lock = Arc::new(Mutex::new(()));
@@ -35,6 +36,7 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
         Arc::clone(&index_lock),
         Arc::clone(&indexing_paused),
         Arc::clone(&indexing_pool),
+        Arc::clone(&search_priority),
     );
     // Only the dedicated Docker build enables bridge binding; runtime environment variables cannot bypass this guard.
     let container_mode = cfg!(feature = "container-bridge");
@@ -74,9 +76,10 @@ pub fn run(database_path: &Path, address: &str) -> Result<(), Box<dyn Error>> {
                 let index_lock = Arc::clone(&index_lock);
                 let indexing_paused = Arc::clone(&indexing_paused);
                 let indexing_pool = Arc::clone(&indexing_pool);
+                let search_priority = Arc::clone(&search_priority);
                 client_threads.push(thread::spawn(move || {
                     let engine = match SearchEngine::connect_existing_with_shared_state(
-                        &database_path, indexing_paused, indexing_pool,
+                        &database_path, indexing_paused, indexing_pool, search_priority,
                     ) {
                         Ok(engine) => engine,
                         Err(error) => {
@@ -255,11 +258,12 @@ fn spawn_filesystem_watcher(
     index_lock: Arc<Mutex<()>>,
     indexing_paused: Arc<AtomicBool>,
     indexing_pool: Arc<IndexingPool>,
+    search_priority: Arc<SearchPriority>,
 ) -> mpsc::Sender<PathBuf> {
     let (root_sender, root_receiver) = mpsc::channel::<PathBuf>();
     thread::spawn(move || {
         let engine = match SearchEngine::connect_existing_with_shared_state(
-            &database_path, indexing_paused, indexing_pool,
+            &database_path, indexing_paused, indexing_pool, search_priority,
         ) {
             Ok(engine) => engine,
             Err(error) => {
