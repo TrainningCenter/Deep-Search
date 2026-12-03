@@ -1166,13 +1166,15 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                 UiMessage::Diagnostics(report) => {
                     self.service_busy = false;
                     let integrity = report.get("database_integrity")
-                        .and_then(Value::as_str).unwrap_or("unknown");
+                        .and_then(Value::as_array)
+                        .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))
+                        .unwrap_or_else(|| "unknown".to_owned());
                     let indexed = report.get("indexed_files")
                         .and_then(Value::as_u64).unwrap_or(0);
-                    let roots = report.get("index_roots")
-                        .and_then(Value::as_u64).unwrap_or(0);
+                    let path = report.get("database_path")
+                        .and_then(Value::as_str).unwrap_or("unknown");
                     self.service_detail = format!(
-                        "Database integrity: {integrity} · {indexed} indexed files · {roots} roots"
+                        "Database integrity: {integrity} · {indexed} indexed files · {path}"
                     );
                     self.message = if integrity == "ok" {
                         if self.arabic { "فحص سلامة قاعدة البيانات ناجح.".to_owned() }
