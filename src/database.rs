@@ -988,6 +988,13 @@ impl Database {
         Ok(deleted as u64)
     }
 
+    /// Run SQLite's non-mutating quick integrity check for support diagnostics.
+    pub fn integrity_check(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare("PRAGMA quick_check")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    }
+
     pub fn file_count(&self) -> Result<u64> {
         let count: i64 = self.connection.query_row(
             "SELECT COUNT(*) FROM files",
@@ -1260,6 +1267,56 @@ mod database_tests {
             modified_timestamp_ns: Some(1_700_000_000),
             status: IndexingStatus::Pending,
         }
+    }
+
+    #[test]
+    fn migrates_legacy_schema_and_preserves_searchable_content_after_reopen() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-legacy-migration-{}-{unique}", std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("legacy.sqlite");
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy.execute_batch(
+                "CREATE TABLE files (
+                    id INTEGER PRIMARY KEY,
+                    path TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    extension TEXT,
+                    size_bytes INTEGER NOT NULL,
+                    modified_unix INTEGER,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE index_roots (path TEXT PRIMARY KEY);
+                INSERT INTO files(path, name, extension, size_bytes, modified_unix, status)
+                VALUES ('/legacy/report.txt', 'report.txt', 'txt', 42, 1700000000, 'indexed');
+                PRAGMA user_version = 0;"
+            ).unwrap();
+        }
+
+        {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(db.file_count().unwrap(), 1);
+            assert_eq!(db.search_by_name("report").unwrap().len(), 1);
+            let mut file = sample_file("report.txt", 42);
+            file.path = PathBuf::from("/legacy/report.txt");
+            db.replace_file_with_content(&file, Some("migration recovery searchable phrase")).unwrap();
+            assert_eq!(db.search_content("recovery searchable").unwrap().len(), 1);
+            assert_eq!(db.integrity_check().unwrap(), vec!["ok"]);
+        }
+
+        {
+            let reopened = Database::open(&path).unwrap();
+            assert_eq!(reopened.search_content("migration recovery").unwrap().len(), 1);
+            assert_eq!(reopened.integrity_check().unwrap(), vec!["ok"]);
+            let version: i64 = reopened.connection.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(version, 1);
+        }
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
