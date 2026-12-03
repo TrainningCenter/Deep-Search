@@ -938,6 +938,25 @@ impl Database {
         Ok(changed > 0)
     }
 
+    /// Configured indexing workers; zero means automatic CPU detection.
+    pub fn indexing_threads(&self) -> Result<usize> {
+        let value: Option<String> = self.connection.query_row(
+            "SELECT value FROM service_settings WHERE key = 'indexing_threads'",
+            [],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(value.and_then(|value| value.parse::<usize>().ok()).unwrap_or(0))
+    }
+
+    pub fn set_indexing_threads(&self, threads: usize) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO service_settings(key, value) VALUES ('indexing_threads', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [threads.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn stop_on_logout(&self) -> Result<bool> {
         let value: Option<String> = self.connection.query_row(
             "SELECT value FROM service_settings WHERE key = 'stop_on_logout'",
@@ -1983,6 +2002,36 @@ mod database_tests {
         assert!(db.search_by_name("first").unwrap().is_empty());
         assert!(db.search_by_name("nested").unwrap().is_empty());
         assert_eq!(db.search_by_name("sibling").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn persists_indexing_threads_and_defaults_to_automatic() {
+        let db = Database::open(":memory:").unwrap();
+        assert_eq!(db.indexing_threads().unwrap(), 0);
+        db.set_indexing_threads(3).unwrap();
+        assert_eq!(db.indexing_threads().unwrap(), 3);
+        db.set_indexing_threads(0).unwrap();
+        assert_eq!(db.indexing_threads().unwrap(), 0);
+    }
+
+    #[test]
+    fn indexing_threads_preference_survives_service_restarts() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-indexing-threads-{}-{unique}", std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("index.sqlite");
+        {
+            let db = Database::open(&path).unwrap();
+            db.set_indexing_threads(2).unwrap();
+        }
+        {
+            let db = Database::connect_existing(&path).unwrap();
+            assert_eq!(db.indexing_threads().unwrap(), 2);
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

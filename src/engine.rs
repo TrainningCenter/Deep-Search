@@ -6,7 +6,8 @@ use crate::media::{extract_image_metadata, extract_media_metadata, is_supported_
 use rusqlite::Result;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Arc, RwLock};
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::time::Duration;
 
 
@@ -20,30 +21,108 @@ pub struct IndexingReport {
     pub files_removed: u64,
 }
 
+const MAX_INDEXING_THREADS: usize = 256;
+
+/// One replaceable Rayon pool shared by the service, every client connection,
+/// and the filesystem watcher. In-flight work safely finishes on the old pool.
+pub struct IndexingPool {
+    pool: RwLock<Arc<ThreadPool>>,
+    configured_threads: AtomicUsize,
+}
+
+impl IndexingPool {
+    fn build(threads: usize) -> std::result::Result<Arc<ThreadPool>, String> {
+        if threads > MAX_INDEXING_THREADS {
+            return Err(format!("Indexing threads must be between 0 and {MAX_INDEXING_THREADS}"));
+        }
+        let mut builder = ThreadPoolBuilder::new();
+        if threads > 0 {
+            builder = builder.num_threads(threads);
+        }
+        builder.build().map(Arc::new).map_err(|error| error.to_string())
+    }
+
+    pub fn new(threads: usize) -> std::result::Result<Self, String> {
+        Ok(Self {
+            pool: RwLock::new(Self::build(threads)?),
+            configured_threads: AtomicUsize::new(threads),
+        })
+    }
+
+    fn replace(&self, pool: Arc<ThreadPool>, threads: usize) {
+        let mut current = self.pool.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *current = pool;
+        self.configured_threads.store(threads, Ordering::Release);
+    }
+
+    fn install<OP, R>(&self, operation: OP) -> R
+    where
+        OP: FnOnce() -> R + Send,
+        R: Send,
+    {
+        let pool = self.pool.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        pool.install(operation)
+    }
+
+    pub fn configured_threads(&self) -> usize {
+        self.configured_threads.load(Ordering::Acquire)
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.pool.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current_num_threads()
+    }
+}
+
 pub struct SearchEngine {
     database: Database,
     database_path: PathBuf,
     indexing_paused: Arc<AtomicBool>,
+    indexing_pool: Arc<IndexingPool>,
 }
 
 impl SearchEngine {
     pub fn open<P: AsRef<Path>>(database_path: P) -> Result<Self> {
         let requested_path = database_path.as_ref().to_path_buf();
         let database = Database::open(&requested_path)?;
+        let threads = database.indexing_threads()?;
+        let indexing_pool = Arc::new(IndexingPool::new(threads)
+            .map_err(rusqlite::Error::InvalidParameterName)?);
         let database_path = std::fs::canonicalize(&requested_path).unwrap_or(requested_path);
-        Ok(Self { database, database_path, indexing_paused: Arc::new(AtomicBool::new(false)) })
+        Ok(Self {
+            database, database_path,
+            indexing_paused: Arc::new(AtomicBool::new(false)),
+            indexing_pool,
+        })
     }
 
-    /// Connect to an initialized database and share indexing pause state with
-    /// other service workers and the filesystem watcher.
+    /// Connect to an initialized database and share indexing state and the
+    /// replaceable worker pool with other service workers.
+    pub fn connect_existing_with_shared_state<P: AsRef<Path>>(
+        database_path: P,
+        indexing_paused: Arc<AtomicBool>,
+        indexing_pool: Arc<IndexingPool>,
+    ) -> Result<Self> {
+        let requested_path = database_path.as_ref().to_path_buf();
+        let database = Database::connect_existing(&requested_path)?;
+        let database_path = std::fs::canonicalize(&requested_path).unwrap_or(requested_path);
+        Ok(Self { database, database_path, indexing_paused, indexing_pool })
+    }
+
+    /// Compatibility constructor for independent engine users and tests.
     pub fn connect_existing_with_indexing_state<P: AsRef<Path>>(
         database_path: P,
         indexing_paused: Arc<AtomicBool>,
     ) -> Result<Self> {
         let requested_path = database_path.as_ref().to_path_buf();
         let database = Database::connect_existing(&requested_path)?;
+        let threads = database.indexing_threads()?;
+        let indexing_pool = Arc::new(IndexingPool::new(threads)
+            .map_err(rusqlite::Error::InvalidParameterName)?);
         let database_path = std::fs::canonicalize(&requested_path).unwrap_or(requested_path);
-        Ok(Self { database, database_path, indexing_paused })
+        Ok(Self { database, database_path, indexing_paused, indexing_pool })
     }
 
     /// Connect to an initialized database without sharing pause state.
@@ -80,6 +159,31 @@ impl SearchEngine {
 
     pub fn set_stop_on_logout(&self, enabled: bool) -> Result<()> {
         self.database.set_stop_on_logout(enabled)
+    }
+
+    pub fn indexing_pool(&self) -> Arc<IndexingPool> {
+        Arc::clone(&self.indexing_pool)
+    }
+
+    pub fn indexing_threads(&self) -> Result<usize> {
+        self.database.indexing_threads()
+    }
+
+    pub fn available_parallelism() -> usize {
+        std::thread::available_parallelism().map(usize::from).unwrap_or(1)
+    }
+
+    pub fn set_indexing_threads(&self, threads: usize) -> Result<()> {
+        if threads > MAX_INDEXING_THREADS {
+            return Err(rusqlite::Error::InvalidParameterName(format!(
+                "Indexing threads must be between 0 and {MAX_INDEXING_THREADS}"
+            )));
+        }
+        let replacement = IndexingPool::build(threads)
+            .map_err(rusqlite::Error::InvalidParameterName)?;
+        self.database.set_indexing_threads(threads)?;
+        self.indexing_pool.replace(replacement, threads);
+        Ok(())
     }
 
     pub fn index_paths<P: AsRef<Path>>(
@@ -156,18 +260,20 @@ impl SearchEngine {
                 return false;
             }
 
-            let extracted_batch: Vec<_> = changed_files.into_par_iter()
-                .map(|file| {
-                    let content = extract_text(&file.path, file.size_bytes);
-                    let media = if is_supported_image_extension(file.extension.as_deref()) {
-                        extract_image_metadata(&file.path, file.extension.as_deref())
-                            .or_else(|| extract_media_metadata(&file.path, file.extension.as_deref()))
-                    } else {
-                        extract_media_metadata(&file.path, file.extension.as_deref())
-                    };
-                    (file, content, media)
-                })
-                .collect();
+            let extracted_batch: Vec<_> = self.indexing_pool.install(|| {
+                changed_files.into_par_iter()
+                    .map(|file| {
+                        let content = extract_text(&file.path, file.size_bytes);
+                        let media = if is_supported_image_extension(file.extension.as_deref()) {
+                            extract_image_metadata(&file.path, file.extension.as_deref())
+                                .or_else(|| extract_media_metadata(&file.path, file.extension.as_deref()))
+                        } else {
+                            extract_media_metadata(&file.path, file.extension.as_deref())
+                        };
+                        (file, content, media)
+                    })
+                    .collect()
+            });
 
             if !extracted_batch.is_empty() {
                 let saved = extracted_batch.len() as u64;
@@ -369,6 +475,20 @@ mod content_indexing_tests {
         assert_eq!(report.files_saved, 1);
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn indexing_pool_uses_configured_worker_count_and_can_be_replaced() {
+        let pool = IndexingPool::new(2).unwrap();
+        assert_eq!(pool.configured_threads(), 2);
+        assert_eq!(pool.worker_count(), 2);
+        pool.replace(IndexingPool::build(1).unwrap(), 1);
+        assert_eq!(pool.configured_threads(), 1);
+        assert_eq!(pool.worker_count(), 1);
+        let automatic = IndexingPool::new(0).unwrap();
+        assert_eq!(automatic.configured_threads(), 0);
+        assert!(automatic.worker_count() >= 1);
+        assert!(IndexingPool::new(MAX_INDEXING_THREADS + 1).is_err());
     }
 
     #[test]

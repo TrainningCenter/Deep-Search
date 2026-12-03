@@ -40,6 +40,10 @@ impl ServiceClient {
         self.request(json!({"command": "set_stop_on_logout", "enabled": enabled}))
     }
 
+    pub fn set_indexing_threads(&self, threads: usize) -> Result<Value, Box<dyn Error>> {
+        self.request(json!({"command": "set_indexing_threads", "threads": threads}))
+    }
+
     pub fn pause_indexing(&self) -> Result<Value, Box<dyn Error>> {
         self.request(json!({"command": "pause_indexing"}))
     }
