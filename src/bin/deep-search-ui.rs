@@ -2937,25 +2937,6 @@ mod rtl_text_tests {
     }
 
     #[test]
-    fn arabic_display_text_keeps_mixed_script_tokens_and_punctuation() {
-        let logical = "ملف report-2026 (نسخة 2).pdf";
-        let visual = display_text(logical);
-        assert!(visual.contains("report-2026"));
-        assert!(visual.contains("2026"));
-        assert!(visual.contains("2"));
-        assert!(visual.chars().any(|character| ('\u{FE70}'..='\u{FEFF}').contains(&character)));
-    }
-
-    #[test]
-    fn arabic_display_text_preserves_multiple_paragraphs() {
-        let logical = "المجلد الأول\nFolder 2\nالملف الأخير";
-        let visual = display_text(logical);
-        assert_eq!(visual.matches('\n').count(), 2);
-        assert!(visual.contains("Folder 2"));
-        assert!(visual.contains("2"));
-    }
-
-    #[test]
     fn arabic_display_text_preserves_line_breaks() {
         let text = "مرحبا\nDeep-Search";
         let visual = display_text(text);

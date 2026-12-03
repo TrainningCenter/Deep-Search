@@ -808,6 +808,74 @@ mod content_indexing_tests {
     }
 
     #[test]
+    fn large_index_reconciles_changes_and_survives_database_reopen() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-stress-recovery-{}-{unique}",
+            std::process::id()
+        ));
+        let root = base.join("dataset");
+        fs::create_dir_all(&root).unwrap();
+
+        const INITIAL_FILES: usize = 1_200;
+        for index in 0..INITIAL_FILES {
+            fs::write(
+                root.join(format!("document-{index:04}.txt")),
+                format!("shared-stress-marker document number {index}"),
+            ).unwrap();
+        }
+
+        let database_path = base.join("index.sqlite");
+        let engine = SearchEngine::open(&database_path).unwrap();
+        engine.set_indexing_threads(4).unwrap();
+
+        let first = engine.index_paths(&[root.as_path()]);
+        assert_eq!(first.errors, 0);
+        assert_eq!(first.files_discovered, INITIAL_FILES as u64);
+        assert_eq!(first.files_saved, INITIAL_FILES as u64);
+        assert_eq!(engine.indexed_file_count().unwrap(), INITIAL_FILES as u64);
+        assert_eq!(
+            engine.search_content("shared-stress-marker").unwrap().len(),
+            INITIAL_FILES
+        );
+
+        for index in 0..25 {
+            fs::write(
+                root.join(format!("document-{index:04}.txt")),
+                format!("shared-stress-marker updated document number {index} with changed size"),
+            ).unwrap();
+        }
+        for index in 25..40 {
+            fs::remove_file(root.join(format!("document-{index:04}.txt"))).unwrap();
+        }
+        for index in 0..10 {
+            fs::write(
+                root.join(format!("added-{index:04}.txt")),
+                format!("shared-stress-marker newly added document {index}"),
+            ).unwrap();
+        }
+
+        let second = engine.index_paths(&[root.as_path()]);
+        assert_eq!(second.errors, 0);
+        assert_eq!(second.files_saved, 35);
+        assert_eq!(second.files_removed, 15);
+        assert_eq!(engine.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(
+            engine.search_content("shared-stress-marker").unwrap().len(),
+            1_195
+        );
+
+        drop(engine);
+        let reopened = SearchEngine::connect_existing(&database_path).unwrap();
+        assert_eq!(reopened.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(
+            reopened.search_content("shared-stress-marker").unwrap().len(),
+            1_195
+        );
+        drop(reopened);
+        fs::remove_dir_all(base).unwrap();
+    }
+
     fn refreshes_a_changed_file_and_removes_deleted_paths() {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!(
