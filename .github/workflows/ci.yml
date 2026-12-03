@@ -105,11 +105,22 @@ jobs:
                   status = request({"command": "status"}, timeout=1)
                   assert status.get("ok") is True, status
                   assert status.get("data", {}).get("version") == "0.1.0", status
+                  assert status.get("data", {}).get("indexing_threads") == 0, status
+                  assert status.get("data", {}).get("indexing_workers", 0) >= 1, status
+                  assert status.get("data", {}).get("available_parallelism", 0) >= 1, status
                   break
               except (OSError, RuntimeError):
                   if attempt == 29:
                       raise
                   time.sleep(1)
+
+          configured = request({"command": "set_indexing_threads", "threads": 2})
+          assert configured.get("ok") is True, configured
+          assert configured.get("data", {}).get("indexing_threads") == 2, configured
+          assert configured.get("data", {}).get("indexing_workers") == 2, configured
+          automatic = request({"command": "set_indexing_threads", "threads": 0})
+          assert automatic.get("ok") is True, automatic
+          assert automatic.get("data", {}).get("indexing_threads") == 0, automatic
 
           indexed = request({"command": "index", "paths": ["/scan"]}, timeout=60)
           assert indexed.get("ok") is True, indexed
