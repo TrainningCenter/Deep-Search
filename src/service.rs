@@ -891,7 +891,8 @@ mod tests {
         let engine = SearchEngine::open(&path).unwrap();
         let response = handle_request(r#"{"command":"diagnostics"}"#, &engine);
         assert_eq!(response["ok"], true);
-        assert_eq!(response["data"]["database_integrity"], "ok");
+        assert_eq!(response["data"]["database_integrity"][0], "ok");
+        assert_eq!(response["data"]["database_integrity"].as_array().unwrap().len(), 1);
         assert_eq!(response["data"]["index_roots"], 0);
         assert_eq!(response["data"]["indexed_files"], 0);
         assert!(response["data"]["database_path"].as_str().unwrap().contains("diagnostics"));
