@@ -812,7 +812,6 @@ mod content_indexing_tests {
     }
 
     #[test]
-    #[test]
     fn large_index_reconciles_changes_and_survives_database_reopen() {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!(
@@ -881,6 +880,7 @@ mod content_indexing_tests {
         fs::remove_dir_all(base).unwrap();
     }
 
+    #[test]
     fn refreshes_a_changed_file_and_removes_deleted_paths() {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!(
