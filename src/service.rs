@@ -611,6 +611,7 @@ fn handle_request_with_context(
             "diagnostics" => Ok(json!({
                 "database_integrity": engine.database_integrity_check()?,
                 "indexed_files": engine.indexed_file_count()?,
+                "index_roots": engine.index_roots()?.len(),
                 "database_path": engine.database_path().to_string_lossy()
             })),
             "status" => Ok(json!({
@@ -890,7 +891,8 @@ mod tests {
         let engine = SearchEngine::open(&path).unwrap();
         let response = handle_request(r#"{"command":"diagnostics"}"#, &engine);
         assert_eq!(response["ok"], true);
-        assert_eq!(response["data"]["database_integrity"], serde_json::json!(["ok"]));
+        assert_eq!(response["data"]["database_integrity"], "ok");
+        assert_eq!(response["data"]["index_roots"], 0);
         assert_eq!(response["data"]["indexed_files"], 0);
         assert!(response["data"]["database_path"].as_str().unwrap().contains("diagnostics"));
         drop(engine);
