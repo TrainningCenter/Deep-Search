@@ -429,8 +429,8 @@ impl SearchEngine {
     }
 
     /// Validate the persistent index database without modifying its contents.
-    pub fn database_integrity_check(&self) -> Result<Vec<String>> {
-        self.database.integrity_check()
+    pub fn database_integrity_check(&self) -> Result<String> {
+        Ok(self.database.integrity_check()?.join("\n"))
     }
 
     pub fn indexed_file_count(&self) -> Result<u64> {
