@@ -79,6 +79,9 @@ jobs:
       - name: Validate Docker Compose configuration
         run: docker compose config --quiet
 
+      - name: Verify Docker deployment security boundaries
+        run: python3 packaging/docker/test-compose-security.py
+
       - name: Smoke-test Docker service
         shell: bash
         run: |
