@@ -1171,9 +1171,11 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         .and_then(Value::as_u64).unwrap_or(0);
                     let roots = report.get("index_roots")
                         .and_then(Value::as_u64).unwrap_or(0);
-                    self.service_detail = format!(
-                        "Database integrity: {integrity} · {indexed} indexed files · {roots} roots"
-                    );
+                    self.service_detail = if self.arabic {
+                        format!("سلامة قاعدة البيانات: {integrity} · {indexed} ملف مفهرس · {roots} مصدر")
+                    } else {
+                        format!("Database integrity: {integrity} · {indexed} indexed files · {roots} roots")
+                    };
                     self.message = if integrity == "ok" {
                         if self.arabic { "فحص سلامة قاعدة البيانات ناجح.".to_owned() }
                         else { "Database integrity check passed.".to_owned() }
@@ -1186,7 +1188,11 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                 }
                 UiMessage::DiagnosticsError(error) => {
                     self.service_busy = false;
-                    self.service_detail = format!("Database check failed: {error}");
+                    self.service_detail = if self.arabic {
+                        format!("فشل فحص قاعدة البيانات: {error}")
+                    } else {
+                        format!("Database check failed: {error}")
+                    };
                     self.message = self.service_detail.clone();
                 }
 
