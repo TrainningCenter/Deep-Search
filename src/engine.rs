@@ -172,7 +172,7 @@ impl SearchEngine {
     }
 
     pub fn available_parallelism() -> usize {
-        std::thread::available_parallelism().map(usize::from).unwrap_or(1)
+        std::thread::available_parallelism().map(|value| value.get()).unwrap_or(1)
     }
 
     pub fn set_indexing_threads(&self, threads: usize) -> Result<()> {
