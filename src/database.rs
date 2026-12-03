@@ -379,6 +379,14 @@ pub struct Database {
 }
 
 impl Database {
+    /// Runs SQLite's lightweight integrity check and returns every diagnostic row.
+    pub fn integrity_check(&self) -> Result<String> {
+        let mut statement = self.connection.prepare("PRAGMA quick_check")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let diagnostics = rows.collect::<Result<Vec<_>>>()?;
+        Ok(diagnostics.join("\n"))
+    }
+
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let connection = Connection::open(path)?;
         register_search_functions(&connection)?;

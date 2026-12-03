@@ -608,6 +608,11 @@ fn handle_request_with_context(
             .ok_or("Missing string field: command")?;
 
         match command {
+            "health" => Ok(json!({
+                "database_integrity": engine.integrity_check()?,
+                "indexed_files": engine.indexed_file_count()?,
+                "index_roots": engine.index_roots()?.len()
+            })),
             "status" => Ok(json!({
                 "indexed_files": engine.indexed_file_count()?,
                 "index_roots": engine.index_roots_with_state()?.iter().map(|(path, enabled)| json!({
@@ -891,6 +896,32 @@ mod tests {
         let _ = std::fs::remove_file(db_path);
     }
 
+
+    #[test]
+    fn health_command_reports_sqlite_integrity_and_index_counts() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-health-{}-{unique}", std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("health.txt"), b"health check fixture").unwrap();
+
+        let engine = SearchEngine::open(base.join("index.sqlite")).unwrap();
+        let indexed = engine.index_paths(&[root.as_path()]);
+        assert_eq!(indexed.errors, 0);
+        let response = handle_request(r#"{"command":"health"}"#, &engine);
+
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["database_integrity"], "ok");
+        assert_eq!(response["data"]["indexed_files"], 1);
+        assert_eq!(response["data"]["index_roots"], 1);
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(base);
+    }
 
     #[test]
     fn rename_file_only_changes_files_inside_indexed_roots_and_never_overwrites() {

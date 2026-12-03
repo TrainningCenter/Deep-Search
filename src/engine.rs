@@ -478,6 +478,10 @@ impl SearchEngine {
         self.database.count_search_results(expression)
     }
 
+    pub fn integrity_check(&self) -> Result<String> {
+        self.database.integrity_check()
+    }
+
     pub fn search_content(&self, term: &str) -> Result<Vec<SearchResult>> {
         let _priority = self.search_priority.enter();
         self.database.search_content(term)
