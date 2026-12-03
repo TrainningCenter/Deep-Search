@@ -12,6 +12,8 @@ use tray_icon::{menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem}, Icon as T
 
 enum UiMessage {
     Status(Value),
+    Diagnostics(Value),
+    DiagnosticsError(String),
     Indexed(Value),
     SearchProgress { batch: Vec<Value>, loaded: u64, total: u64 },
     SearchFinished { total: u64 },
@@ -1093,6 +1095,24 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
         });
     }
 
+    fn check_database_health(&mut self) {
+        let client = self.client();
+        let sender = self.sender.clone();
+        self.service_busy = true;
+        self.service_detail = if self.arabic {
+            "جارٍ فحص سلامة قاعدة البيانات…".to_owned()
+        } else {
+            "Checking database integrity…".to_owned()
+        };
+        thread::spawn(move || {
+            let message = match client.diagnostics() {
+                Ok(report) => UiMessage::Diagnostics(report),
+                Err(error) => UiMessage::DiagnosticsError(error.to_string()),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
     fn index_roots(&mut self) {
         let paths: Vec<String> = self.roots.lines()
             .map(str::trim).filter(|path| !path.is_empty())
@@ -1143,6 +1163,33 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
     fn receive_messages(&mut self, ctx: &egui::Context) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
+                UiMessage::Diagnostics(report) => {
+                    self.service_busy = false;
+                    let integrity = report.get("database_integrity")
+                        .and_then(Value::as_str).unwrap_or("unknown");
+                    let indexed = report.get("indexed_files")
+                        .and_then(Value::as_u64).unwrap_or(0);
+                    let roots = report.get("index_roots")
+                        .and_then(Value::as_u64).unwrap_or(0);
+                    self.service_detail = format!(
+                        "Database integrity: {integrity} · {indexed} indexed files · {roots} roots"
+                    );
+                    self.message = if integrity == "ok" {
+                        if self.arabic { "فحص سلامة قاعدة البيانات ناجح.".to_owned() }
+                        else { "Database integrity check passed.".to_owned() }
+                    } else {
+                        format!("Database integrity needs attention: {integrity}")
+                    };
+                    if integrity != "ok" && self.settings.notify_on_errors {
+                        show_notification("Deep-Search database warning", &self.service_detail);
+                    }
+                }
+                UiMessage::DiagnosticsError(error) => {
+                    self.service_busy = false;
+                    self.service_detail = format!("Database check failed: {error}");
+                    self.message = self.service_detail.clone();
+                }
+
                 UiMessage::Status(status) => {
                     self.busy = false;
                     self.indexed_files = status.get("indexed_files").and_then(Value::as_u64);
@@ -1902,6 +1949,18 @@ impl eframe::App for DeepSearchApp {
                 |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.heading(display_text(if self.arabic { "إعدادات التطبيق" } else { "Application settings" }));
+                        if ui.add_enabled(
+                            !self.service_busy,
+                            egui::Button::new(display_text(if self.arabic {
+                                "فحص سلامة قاعدة البيانات"
+                            } else {
+                                "Check database integrity"
+                            })),
+                        ).clicked() {
+                            self.check_database_health();
+                        }
+
+
                         let tray_before = self.settings.tray_enabled;
                         let tray_changed = ui.checkbox(&mut self.settings.tray_enabled, display_text(if self.arabic { "إظهار أيقونة شريط النظام" } else { "Show system tray icon" })).changed();
                         let close_changed = ui.checkbox(&mut self.settings.close_to_tray, display_text(if self.arabic { "إخفاء النافذة عند الإغلاق" } else { "Close window to tray" })).changed();
