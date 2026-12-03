@@ -517,6 +517,39 @@ mod content_indexing_tests {
     }
 
     #[test]
+    fn concurrent_worker_limit_changes_keep_database_and_pool_in_sync() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-concurrent-index-pool-{}-{unique}", std::process::id()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let database_path = base.join("index.sqlite");
+        drop(SearchEngine::open(&database_path).unwrap());
+
+        let paused = Arc::new(AtomicBool::new(false));
+        let first = SearchEngine::connect_existing_with_indexing_state(
+            &database_path, Arc::clone(&paused),
+        ).unwrap();
+        let second = SearchEngine::connect_existing_with_shared_state(
+            &database_path, paused, first.indexing_pool(),
+        ).unwrap();
+        let pool = first.indexing_pool();
+
+        let first_update = std::thread::spawn(move || first.set_indexing_threads(2).unwrap());
+        let second_update = std::thread::spawn(move || second.set_indexing_threads(3).unwrap());
+        first_update.join().unwrap();
+        second_update.join().unwrap();
+
+        let persisted = Database::connect_existing(&database_path)
+            .unwrap().indexing_threads().unwrap();
+        assert!(persisted == 2 || persisted == 3);
+        assert_eq!(pool.configured_threads(), persisted);
+        assert_eq!(pool.worker_count(), persisted);
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn indexing_pool_uses_configured_worker_count_and_can_be_replaced() {
         let pool = IndexingPool::new(2).unwrap();
         assert_eq!(pool.configured_threads(), 2);
