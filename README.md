@@ -232,7 +232,7 @@ deep-search serve index.sqlite 127.0.0.1:4765
 
 Native service builds reject non-loopback bind addresses (including `0.0.0.0` and `[::]`) while the protocol has no authentication or encryption. The Docker image is compiled with a dedicated container-bridge feature so the service can bind inside its isolated container; the supplied Compose configuration still publishes the host port on `127.0.0.1` only. Do not change that host binding or expose the service to an untrusted network. Remote access will be enabled only after an authenticated and encrypted transport is implemented.
 
-Available request examples (send each as a single line). The `diagnostics` command runs SQLite `quick_check` and reports the indexed-file count and active database path; it is intended for support and recovery checks:
+Available request examples (send each as a single line). The `diagnostics` command runs SQLite `quick_check` on demand (not on every status poll), and reports the indexed-file count and active database path; it is intended for support and recovery checks:
 
 ```json
 {"command":"status"}
