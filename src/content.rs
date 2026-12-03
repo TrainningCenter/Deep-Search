@@ -928,7 +928,7 @@ Escaped: \{literal\} and \~ space.}"#;
     fn archive_text_append_respects_utf8_boundaries_and_output_cap() {
         let mut output = "x".repeat(MAX_EXTRACTED_TEXT_SIZE - 1);
         append_archive_text(&mut output, "مرحبا");
-        assert_eq!(output.len(), MAX_EXTRACTED_TEXT_SIZE);
+        assert_eq!(output.len(), MAX_EXTRACTED_TEXT_SIZE - 1);
         assert!(output.is_char_boundary(output.len()));
         assert!(output.ends_with('x'));
     }
