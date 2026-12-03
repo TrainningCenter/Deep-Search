@@ -79,29 +79,8 @@ jobs:
       - name: Validate Docker Compose configuration
         run: docker compose config --quiet
       - name: Verify Docker deployment security boundaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker compose config --format json > /tmp/deep-search-compose.json
-          python3 - <<'PY'
-          import json
-          with open("/tmp/deep-search-compose.json", encoding="utf-8") as stream:
-              config = json.load(stream)
-          service = config["services"]["deep-search"]
-          ports = service.get("ports", [])
-          assert any(
-              port.get("target") == 4765
-              and str(port.get("published")) == "4765"
-              and port.get("host_ip") == "127.0.0.1"
-              for port in ports
-          ), f"service port must publish on host loopback only: {ports}"
-          assert service.get("read_only") is True, "container root filesystem must be read-only"
-          assert "ALL" in service.get("cap_drop", []), "container must drop all Linux capabilities"
-          assert "no-new-privileges:true" in service.get("security_opt", []), "no-new-privileges must be enabled"
-          assert any("noexec" in item and "nosuid" in item for item in service.get("tmpfs", [])), "temporary filesystem must be noexec,nosuid"
-          print("Docker host binding and hardening policy passed")
-          PY
-          grep -Eq '^USER 10001:10001' Dockerfile
+        run: python3 packaging/docker/test-compose-security.py
+
       - name: Smoke-test Docker service
         shell: bash
         run: |
