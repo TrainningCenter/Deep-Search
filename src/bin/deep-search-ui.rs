@@ -20,6 +20,7 @@ enum UiMessage {
     ServiceState { active: Option<bool>, enabled: Option<bool>, detail: String },
     ServiceAction { action: String, success: bool, detail: String },
     ServiceLogoutSetting { enabled: bool, success: bool, detail: String },
+    IndexingThreads { threads: usize, success: bool, detail: String },
     RootSetting { success: bool, detail: String },
     IndexingPause { paused: bool, success: bool, detail: String },
     FileOperation { success: bool, detail: String },
@@ -284,6 +285,8 @@ struct DeepSearchApp {
     service_enabled: Option<bool>,
     indexing_paused: Option<bool>,
     stop_on_logout: Option<bool>,
+    indexing_threads: Option<usize>,
+    available_parallelism: usize,
     logout_detection_available: Option<bool>,
     service_detail: String,
     service_busy: bool,
@@ -331,6 +334,8 @@ impl Default for DeepSearchApp {
             service_enabled: None,
             indexing_paused: None,
             stop_on_logout: None,
+            indexing_threads: None,
+            available_parallelism: 1,
             logout_detection_available: None,
             service_detail: "Checking system service status…".to_owned(),
             service_busy: false,
@@ -1039,6 +1044,31 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
         });
     }
 
+    fn set_indexing_threads(&mut self, threads: usize) {
+        let client = self.client();
+        let sender = self.sender.clone();
+        self.service_busy = true;
+        thread::spawn(move || {
+            let message = match client.set_indexing_threads(threads) {
+                Ok(value) => UiMessage::IndexingThreads {
+                    threads: value.get("indexing_threads").and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok()).unwrap_or(threads),
+                    success: true,
+                    detail: format!(
+                        "Indexing worker limit saved ({}).",
+                        value.get("indexing_workers").and_then(Value::as_u64).unwrap_or(0)
+                    ),
+                },
+                Err(error) => UiMessage::IndexingThreads {
+                    threads,
+                    success: false,
+                    detail: error.to_string(),
+                },
+            };
+            let _ = sender.send(message);
+        });
+    }
+
     fn set_indexing_paused(&mut self, paused: bool) {
         let client = self.client();
         let sender = self.sender.clone();
@@ -1121,6 +1151,11 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         .unwrap_or_default();
                     self.service_busy = false;
                     self.stop_on_logout = status.get("stop_on_logout").and_then(Value::as_bool);
+                    self.indexing_threads = status.get("indexing_threads").and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok());
+                    self.available_parallelism = status.get("available_parallelism")
+                        .and_then(Value::as_u64).and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or(1).clamp(1, 256);
                     self.indexing_paused = status.get("indexing_paused").and_then(Value::as_bool);
                     self.logout_detection_available = status.get("logout_detection_available").and_then(Value::as_bool);
                     self.message = format!(
@@ -1212,6 +1247,15 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                         self.service_detail = detail;
                     } else {
                         self.service_detail = format!("Could not update logout preference: {detail}");
+                    }
+                }
+                UiMessage::IndexingThreads { threads, success, detail } => {
+                    self.service_busy = false;
+                    if success {
+                        self.indexing_threads = Some(threads);
+                        self.service_detail = detail;
+                    } else {
+                        self.service_detail = format!("Could not change indexing worker limit: {detail}");
                     }
                 }
                 UiMessage::RootSetting { success, detail } => {
@@ -1760,6 +1804,46 @@ impl eframe::App for DeepSearchApp {
                         "اتصل بالخدمة لضبط سلوك تسجيل الخروج"
                     } else {
                         "Connect to the service to configure logout behavior"
+                    }));
+                }
+                if let Some(current_threads) = self.indexing_threads {
+                    let mut selected_threads = current_threads;
+                    ui.horizontal(|ui| {
+                        ui.label(display_text(if self.arabic { "أنوية الفهرسة" } else { "Indexing CPU threads" }));
+                        egui::ComboBox::from_id_salt("indexing_thread_limit")
+                            .selected_text(display_text(if current_threads == 0 {
+                                format!("Auto ({} workers)", self.available_parallelism)
+                            } else {
+                                format!("{current_threads} {}", if self.arabic { "عامل" } else { "workers" })
+                            }))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut selected_threads, 0,
+                                    display_text(if self.arabic { "تلقائي" } else {
+                                        &format!("Auto ({} workers)", self.available_parallelism)
+                                    }),
+                                );
+                                for count in 1..=self.available_parallelism {
+                                    ui.selectable_value(
+                                        &mut selected_threads, count,
+                                        display_text(format!("{count} {}", if self.arabic { "عامل" } else { "workers" })),
+                                    );
+                                }
+                            });
+                    });
+                    if selected_threads != current_threads && !self.service_busy {
+                        self.set_indexing_threads(selected_threads);
+                    }
+                    ui.small(display_text(if self.arabic {
+                        "يتحكم هذا الخيار في عدد مهام قراءة الملفات واستخراج بياناتها بالتوازي."
+                    } else {
+                        "Controls parallel file reading and metadata extraction during indexing."
+                    }));
+                } else {
+                    ui.label(display_text(if self.arabic {
+                        "اتصل بالخدمة لضبط عدد أنوية الفهرسة."
+                    } else {
+                        "Connect to the service to configure indexing CPU threads."
                     }));
                 }
                 if let Some(paused) = self.indexing_paused {
