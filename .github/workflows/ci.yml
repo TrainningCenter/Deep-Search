@@ -101,7 +101,7 @@ jobs:
           assert any("noexec" in item and "nosuid" in item for item in service.get("tmpfs", [])), "temporary filesystem must be noexec,nosuid"
           print("Docker host binding and hardening policy passed")
           PY
-          grep -Eq '^USER 10001:10001
+          grep -Eq '^USER 10001:10001' Dockerfile
       - name: Smoke-test Docker service
         shell: bash
         run: |
