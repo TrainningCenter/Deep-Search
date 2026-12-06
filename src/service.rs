@@ -608,6 +608,12 @@ fn handle_request_with_context(
             .ok_or("Missing string field: command")?;
 
         match command {
+            "diagnostics" => Ok(json!({
+                "database_integrity": engine.database_integrity_check()?,
+                "indexed_files": engine.indexed_file_count()?,
+                "index_roots": engine.index_roots()?.len(),
+                "database_path": engine.database_path().to_string_lossy()
+            })),
             "status" => Ok(json!({
                 "indexed_files": engine.indexed_file_count()?,
                 "index_roots": engine.index_roots_with_state()?.iter().map(|(path, enabled)| json!({
@@ -873,6 +879,24 @@ mod tests {
         assert!(is_valid_request_line("{\"command\":\"status\"}\n"));
         assert!(!is_valid_request_line("{\"command\":\"status\"}"));
         assert!(!is_valid_request_line(&format!("{}\n", "x".repeat(MAX_REQUEST_BYTES))));
+    }
+
+    #[test]
+    fn diagnostics_reports_database_integrity_and_index_count() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "deep-search-diagnostics-{}-{unique}.sqlite", std::process::id()
+        ));
+        let engine = SearchEngine::open(&path).unwrap();
+        let response = handle_request(r#"{"command":"diagnostics"}"#, &engine);
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["data"]["database_integrity"].as_str(), Some("ok"));
+        assert_eq!(response["data"]["index_roots"], 0);
+        assert_eq!(response["data"]["indexed_files"], 0);
+        assert!(response["data"]["database_path"].as_str().unwrap().contains("diagnostics"));
+        drop(engine);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

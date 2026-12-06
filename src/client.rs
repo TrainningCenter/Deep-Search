@@ -32,6 +32,10 @@ impl ServiceClient {
         self
     }
 
+    pub fn diagnostics(&self) -> Result<Value, Box<dyn Error>> {
+        self.request(json!({"command": "diagnostics"}))
+    }
+
     pub fn status(&self) -> Result<Value, Box<dyn Error>> {
         self.request(json!({"command": "status"}))
     }
