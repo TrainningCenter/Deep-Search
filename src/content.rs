@@ -649,7 +649,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > MAX_PDF_SIZE {
                 return None;
             }
-            safe_pdf_extract(|| pdf_extract::extract_text(path))?
+            safe_pdf_extract(|| pdf_extract::extract_text(path))
         }
         "rtf" => {
             if size_bytes > MAX_PLAIN_TEXT_SIZE {
