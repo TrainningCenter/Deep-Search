@@ -1743,18 +1743,6 @@ impl eframe::App for DeepSearchApp {
                 self.check_status();
             }
             ui.separator();
-            ui.heading(display_text(if self.arabic { "مجلدات الفهرسة" } else { "Index locations" }));
-            ui.label(display_text(if self.arabic { "مسار مجلد في كل سطر:" } else { "One folder path per line:" }));
-            if ui.button(display_text(if self.arabic { "استعراض المجلدات…" } else { "Browse folders…" })).clicked() {
-                self.pick_folder();
-            }
-            ui.with_layout(horizontal_layout(self.arabic), |ui| {
-                ui.add(egui::TextEdit::multiline(&mut self.roots).desired_rows(4).desired_width(f32::INFINITY));
-            });
-            if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "ابدأ الفهرسة" } else { "Index locations" }))).clicked() {
-                self.index_roots();
-            }
-            ui.separator();
             ui.collapsing(display_text(if self.arabic { "مصادر البحث" } else { "Search sources" }), |ui| {
                 if self.index_roots.is_empty() {
                     ui.label(display_text(if self.arabic { "لا توجد مصادر مفهرسة بعد." } else { "No indexed sources yet." }));
@@ -1991,6 +1979,37 @@ impl eframe::App for DeepSearchApp {
                 else { egui::Layout::top_down(egui::Align::Min) },
                 |ui| {
             egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.heading(display_text(if self.arabic { "إضافة مجلدات للبحث" } else { "Add folders to search" }));
+                ui.label(display_text(if self.arabic {
+                    "اختر مجلدًا من مستكشف الملفات، أو اكتب المسار مباشرة. يمكنك إضافة أكثر من مجلد."
+                } else {
+                    "Choose folders in the file explorer or enter paths directly. Add multiple folders, one per line."
+                }));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "＋ استعراض واختيار مجلد" } else { "＋ Browse and add folder" }))).clicked() {
+                        self.pick_folder();
+                    }
+                    if ui.add_enabled(!self.busy && !self.roots.trim().is_empty(), egui::Button::new(display_text(if self.arabic { "مسح القائمة" } else { "Clear list" }))).clicked() {
+                        self.roots.clear();
+                    }
+                    if ui.add_enabled(!self.busy && !self.roots.trim().is_empty(), egui::Button::new(display_text(if self.arabic { "ابدأ الفهرسة" } else { "Start indexing" }))).clicked() {
+                        self.index_roots();
+                    }
+                });
+                ui.add(egui::TextEdit::multiline(&mut self.roots)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(display_text(if self.arabic { "/home/user/Documents" } else { "/home/user/Documents (one folder per line)" })));
+                if !self.index_roots.is_empty() {
+                    ui.small(display_text(format!(
+                        "{} {}",
+                        self.index_roots.len(),
+                        if self.arabic { "مصدر مفهرس حاليًا" } else { "indexed source(s) currently registered" }
+                    )));
+                }
+            });
+            ui.add_space(8.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.heading(display_text(if self.arabic { "البحث والفلاتر" } else { "Search & filters" }));
                 ui.with_layout(horizontal_layout(self.arabic), |ui| {
                     let query_response = ui.add(egui::TextEdit::singleline(&mut self.search_query)
@@ -2224,25 +2243,45 @@ fn native_folder_picker() -> Vec<String> {
 
     #[cfg(target_os = "linux")]
     {
-        match Command::new("zenity")
-            .args(["--file-selection", "--directory", "--multiple", "--separator=\n"])
+        // Prefer KDE's native picker on KDE desktops. A failed/cancelled zenity
+        // invocation must not prevent the KDE fallback from being attempted.
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
+        let kde_session = desktop.contains("kde") || std::env::var_os("KDE_FULL_SESSION").is_some();
+        if kde_session {
+            if let Ok(output) = Command::new("kdialog")
+                .args(["--getexistingdirectory", ".", "--title", "Add folder to Deep-Search"])
+                .output()
+            {
+                if output.status.success() {
+                    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                    if !path.is_empty() { return vec![path]; }
+                } else {
+                    return Vec::new();
+                }
+            }
+        }
+
+        if let Ok(output) = Command::new("zenity")
+            .args(["--file-selection", "--directory", "--multiple", "--separator=\n", "--title=Add folders to Deep-Search"])
             .output()
         {
-            Ok(output) if output.status.success() => {
+            if output.status.success() {
                 return String::from_utf8_lossy(&output.stdout).lines()
                     .map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned).collect();
             }
-            Ok(_) => return Vec::new(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Vec::new(),
+            return Vec::new();
         }
-        match Command::new("kdialog").arg("--getexistingdirectory").output() {
-            Ok(output) if output.status.success() => {
+
+        if let Ok(output) = Command::new("kdialog")
+            .args(["--getexistingdirectory", ".", "--title", "Add folder to Deep-Search"])
+            .output()
+        {
+            if output.status.success() {
                 let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                if path.is_empty() { Vec::new() } else { vec![path] }
+                if !path.is_empty() { return vec![path]; }
             }
-            _ => Vec::new(),
         }
+        Vec::new()
     }
 
     #[cfg(target_os = "macos")]
