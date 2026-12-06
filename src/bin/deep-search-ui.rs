@@ -1981,25 +1981,48 @@ impl eframe::App for DeepSearchApp {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.heading(display_text(if self.arabic { "إضافة مجلدات للبحث" } else { "Add folders to search" }));
                 ui.label(display_text(if self.arabic {
-                    "اختر مجلدًا من مستكشف الملفات، أو اكتب المسار مباشرة. يمكنك إضافة أكثر من مجلد."
+                    "أضف المجلدات من مستكشف الملفات. كل مسار يظهر في صف مستقل ولا يمكن تعديله؛ يمكنك حذفه من زر الحذف بجواره."
                 } else {
-                    "Choose folders in the file explorer or enter paths directly. Add multiple folders, one per line."
+                    "Add folders with the file picker. Each path is shown in its own locked row; remove a folder only with its own Remove button."
                 }));
                 ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "＋ استعراض واختيار مجلد" } else { "＋ Browse and add folder" }))).clicked() {
                         self.pick_folder();
                     }
-                    if ui.add_enabled(!self.busy && !self.roots.trim().is_empty(), egui::Button::new(display_text(if self.arabic { "مسح القائمة" } else { "Clear list" }))).clicked() {
-                        self.roots.clear();
-                    }
                     if ui.add_enabled(!self.busy && !self.roots.trim().is_empty(), egui::Button::new(display_text(if self.arabic { "ابدأ الفهرسة" } else { "Start indexing" }))).clicked() {
                         self.index_roots();
                     }
                 });
-                ui.add(egui::TextEdit::multiline(&mut self.roots)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(display_text(if self.arabic { "/home/user/Documents" } else { "/home/user/Documents (one folder per line)" })));
+                let root_paths = self.roots.lines()
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let mut remove_root = None;
+                if root_paths.is_empty() {
+                    ui.weak(display_text(if self.arabic { "لم تتم إضافة أي مجلد بعد." } else { "No folders added yet." }));
+                } else {
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        for (index, path) in root_paths.iter().enumerate() {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(path).monospace());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.add_enabled(!self.busy, egui::Button::new(display_text(if self.arabic { "حذف" } else { "Remove" }))).clicked() {
+                                            remove_root = Some(index);
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
+                }
+                if let Some(index) = remove_root {
+                    let remaining = root_paths.into_iter().enumerate()
+                        .filter_map(|(current, path)| (current != index).then_some(path))
+                        .collect::<Vec<_>>();
+                    self.roots = remaining.join("\\n");
+                }
                 if !self.index_roots.is_empty() {
                     ui.small(display_text(format!(
                         "{} {}",
