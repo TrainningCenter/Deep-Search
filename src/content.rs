@@ -10,6 +10,18 @@ const MAX_ARCHIVE_UNCOMPRESSED_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_XML_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_SIZE: usize = 5 * 1024 * 1024;
 
+/// PDF parsers may panic on malformed font/CMap data. Keep a single bad document
+/// from unwinding through Rayon and poisoning the service indexing mutex.
+fn safe_pdf_extract<F, E>(extract: F) -> Option<String>
+where
+    F: FnOnce() -> Result<String, E>,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract))
+        .ok()?
+        .ok()
+        .and_then(limit_text)
+}
+
 fn limit_text(mut text: String) -> Option<String> {
     if text.len() > MAX_EXTRACTED_TEXT_SIZE {
         let mut end = MAX_EXTRACTED_TEXT_SIZE;
@@ -558,7 +570,7 @@ fn extract_zip_archive_text(path: &Path) -> Option<String> {
                 "docx" | "odt" | "pptx" | "xlsx" => {
                     extract_office_archive_bytes(&data, &extension, &mut budget)
                 }
-                "pdf" => pdf_extract::extract_text_from_mem(&data).ok().and_then(limit_text),
+                "pdf" => safe_pdf_extract(|| pdf_extract::extract_text_from_mem(&data)),
                 "rtf" => String::from_utf8(data).ok().and_then(|text| extract_rtf_text(&text)),
                 "xml" | "svg" | "xhtml" => String::from_utf8(data)
                     .ok()
@@ -637,8 +649,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > MAX_PDF_SIZE {
                 return None;
             }
-            let text = pdf_extract::extract_text(path).ok()?;
-            limit_text(text)
+            safe_pdf_extract(|| pdf_extract::extract_text(path))
         }
         "rtf" => {
             if size_bytes > MAX_PLAIN_TEXT_SIZE {
@@ -678,6 +689,14 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_parser_panics_are_contained_and_skipped() {
+        let extracted = safe_pdf_extract(|| -> Result<String, ()> {
+            panic!("simulated malformed PDF CMap parser panic");
+        });
+        assert!(extracted.is_none());
+    }
 
     #[test]
     fn extracts_dialogue_from_srt_and_webvtt_subtitles() {
