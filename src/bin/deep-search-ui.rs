@@ -1166,9 +1166,9 @@ fn filter_node_query(node: &FilterNode) -> Option<String> {
                 UiMessage::Diagnostics(report) => {
                     self.service_busy = false;
                     let integrity = report.get("database_integrity")
-                        .and_then(Value::as_array)
-                        .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "))
-                        .unwrap_or_else(|| "unknown".to_owned());
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_owned();
                     let indexed = report.get("indexed_files")
                         .and_then(Value::as_u64).unwrap_or(0);
                     let path = report.get("database_path")
