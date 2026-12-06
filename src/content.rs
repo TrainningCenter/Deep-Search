@@ -10,6 +10,18 @@ const MAX_ARCHIVE_UNCOMPRESSED_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_XML_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_SIZE: usize = 5 * 1024 * 1024;
 
+/// PDF parsers may panic on malformed font/CMap data. Keep a single bad document
+/// from unwinding through Rayon and poisoning the service indexing mutex.
+fn safe_pdf_extract<F, E>(extract: F) -> Option<String>
+where
+    F: FnOnce() -> Result<String, E>,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(extract))
+        .ok()?
+        .ok()
+        .and_then(limit_text)
+}
+
 fn limit_text(mut text: String) -> Option<String> {
     if text.len() > MAX_EXTRACTED_TEXT_SIZE {
         let mut end = MAX_EXTRACTED_TEXT_SIZE;
