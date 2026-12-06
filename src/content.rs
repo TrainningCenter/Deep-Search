@@ -558,7 +558,7 @@ fn extract_zip_archive_text(path: &Path) -> Option<String> {
                 "docx" | "odt" | "pptx" | "xlsx" => {
                     extract_office_archive_bytes(&data, &extension, &mut budget)
                 }
-                "pdf" => pdf_extract::extract_text_from_mem(&data).ok().and_then(limit_text),
+                "pdf" => safe_pdf_extract(|| pdf_extract::extract_text_from_mem(&data)),
                 "rtf" => String::from_utf8(data).ok().and_then(|text| extract_rtf_text(&text)),
                 "xml" | "svg" | "xhtml" => String::from_utf8(data)
                     .ok()
@@ -637,8 +637,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > MAX_PDF_SIZE {
                 return None;
             }
-            let text = pdf_extract::extract_text(path).ok()?;
-            limit_text(text)
+            safe_pdf_extract(|| pdf_extract::extract_text(path))?
         }
         "rtf" => {
             if size_bytes > MAX_PLAIN_TEXT_SIZE {
@@ -678,6 +677,14 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_parser_panics_are_contained_and_skipped() {
+        let extracted = safe_pdf_extract(|| -> Result<String, ()> {
+            panic!("simulated malformed PDF CMap parser panic");
+        });
+        assert!(extracted.is_none());
+    }
 
     #[test]
     fn extracts_dialogue_from_srt_and_webvtt_subtitles() {
