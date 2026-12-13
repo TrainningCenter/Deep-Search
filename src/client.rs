@@ -160,19 +160,41 @@ impl ServiceClient {
     }
 
     fn request(&self, request: Value) -> Result<Value, Box<dyn Error>> {
-        let address = self.address.to_socket_addrs()?.next()
+        let address = self.address.to_socket_addrs()
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("resolving service address {}: {error}", self.address)
+            ))?
+            .next()
             .ok_or("Service address did not resolve")?;
-        let mut stream = TcpStream::connect_timeout(&address, self.timeout)?;
-        stream.set_read_timeout(Some(self.timeout))?;
-        stream.set_write_timeout(Some(self.timeout))?;
+        let mut stream = TcpStream::connect_timeout(&address, self.timeout)
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("connecting to service at {}: {error}", address)
+            ))?;
+        stream.set_read_timeout(Some(self.timeout))
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("setting service read timeout: {error}")
+            ))?;
+        stream.set_write_timeout(Some(self.timeout))
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("setting service write timeout: {error}")
+            ))?;
 
         let mut line = serde_json::to_vec(&request)?;
         line.push(b'\n');
-        stream.write_all(&line)?;
-        stream.flush()?;
+        stream.write_all(&line)
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("sending request to service: {error}")
+            ))?;
+        stream.flush()
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("flushing request to service: {error}")
+            ))?;
 
         let mut response_line = String::new();
-        BufReader::new(stream).read_line(&mut response_line)?;
+        BufReader::new(stream).read_line(&mut response_line)
+            .map_err(|error| std::io::Error::new(
+                error.kind(), format!("reading response from service: {error}")
+            ))?;
         if response_line.is_empty() || !response_line.ends_with('\n') {
             return Err("Service closed the connection without a complete response".into());
         }
