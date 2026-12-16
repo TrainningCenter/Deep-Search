@@ -2,13 +2,49 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-const MAX_PLAIN_TEXT_SIZE: u64 = 1024 * 1024;
-const MAX_PDF_SIZE: u64 = 20 * 1024 * 1024;
-const MAX_ARCHIVE_SIZE: u64 = 50 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 1_000;
-const MAX_ARCHIVE_UNCOMPRESSED_SIZE: u64 = 32 * 1024 * 1024;
-const MAX_XML_SIZE: u64 = 16 * 1024 * 1024;
-const MAX_EXTRACTED_TEXT_SIZE: usize = 5 * 1024 * 1024;
+const extraction_limits().plain_text_bytes: u64 = 512 * 1024;
+const extraction_limits().pdf_bytes: u64 = 20 * 1024 * 1024;
+const extraction_limits().archive_bytes: u64 = 50 * 1024 * 1024;
+const extraction_limits().archive_entries: usize = 1_000;
+const extraction_limits().archive_expanded_bytes: u64 = 32 * 1024 * 1024;
+const extraction_limits().xml_bytes: u64 = 16 * 1024 * 1024;
+const extraction_limits().extracted_text_bytes: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct ExtractionLimits {
+    plain_text_bytes: u64,
+    pdf_bytes: u64,
+    archive_bytes: u64,
+    archive_entries: usize,
+    archive_expanded_bytes: u64,
+    xml_bytes: u64,
+    extracted_text_bytes: usize,
+}
+
+fn parse_limit(value: Option<String>, default: u64, maximum: u64) -> u64 {
+    value.and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(default)
+        .clamp(1, maximum)
+}
+
+fn extraction_limits() -> &'static ExtractionLimits {
+    use std::sync::OnceLock;
+    static LIMITS: OnceLock<ExtractionLimits> = OnceLock::new();
+    LIMITS.get_or_init(|| {
+        let read = |name: &str, default: u64, maximum: u64| {
+            parse_limit(std::env::var(name).ok(), default, maximum)
+        };
+        ExtractionLimits {
+            plain_text_bytes: read("DEEP_SEARCH_MAX_TEXT_FILE_BYTES", extraction_limits().plain_text_bytes, 16 * 1024 * 1024),
+            pdf_bytes: read("DEEP_SEARCH_MAX_PDF_BYTES", extraction_limits().pdf_bytes, 100 * 1024 * 1024),
+            archive_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_BYTES", extraction_limits().archive_bytes, 500 * 1024 * 1024),
+            archive_entries: read("DEEP_SEARCH_extraction_limits().archive_entries", extraction_limits().archive_entries as u64, 10_000) as usize,
+            archive_expanded_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_EXPANDED_BYTES", extraction_limits().archive_expanded_bytes, 512 * 1024 * 1024),
+            xml_bytes: read("DEEP_SEARCH_MAX_XML_BYTES", extraction_limits().xml_bytes, 64 * 1024 * 1024),
+            extracted_text_bytes: read("DEEP_SEARCH_MAX_EXTRACTED_TEXT_BYTES", extraction_limits().extracted_text_bytes as u64, 5 * 1024 * 1024) as usize,
+        }
+    })
+}
 
 /// PDF parsers may panic on malformed font/CMap data. Keep a single bad document
 /// from unwinding through Rayon and poisoning the service indexing mutex.
@@ -23,8 +59,8 @@ where
 }
 
 fn limit_text(mut text: String) -> Option<String> {
-    if text.len() > MAX_EXTRACTED_TEXT_SIZE {
-        let mut end = MAX_EXTRACTED_TEXT_SIZE;
+    if text.len() > extraction_limits().extracted_text_bytes {
+        let mut end = extraction_limits().extracted_text_bytes;
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -95,7 +131,7 @@ fn extract_rtf_text(rtf: &str) -> Option<String> {
     let mut stack = Vec::new();
     let mut index = 0;
 
-    while index < bytes.len() && output.len() < MAX_EXTRACTED_TEXT_SIZE {
+    while index < bytes.len() && output.len() < extraction_limits().extracted_text_bytes {
         match bytes[index] {
             b'{' => {
                 stack.push(state);
@@ -218,7 +254,7 @@ fn extract_rtf_text(rtf: &str) -> Option<String> {
                 let character = remaining.chars().next()?;
                 output.push(character);
                 index += character.len_utf8();
-                if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+                if output.len() >= extraction_limits().extracted_text_bytes {
                     break;
                 }
                 continue;
@@ -282,7 +318,7 @@ fn extract_subtitle_text(content: &str) -> Option<String> {
             output.push(' ');
         }
         output.push_str(plain);
-        if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+        if output.len() >= extraction_limits().extracted_text_bytes {
             break;
         }
     }
@@ -303,7 +339,7 @@ fn extract_xml_text(xml: &str) -> Option<String> {
             output.push(' ');
         }
         output.push_str(value);
-        if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+        if output.len() >= extraction_limits().extracted_text_bytes {
             break;
         }
     }
@@ -315,7 +351,7 @@ fn read_archive_xml(path: &Path, entry_name: &str) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
 
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
+    if archive.len() > extraction_limits().archive_entries {
         return None;
     }
 
@@ -323,22 +359,22 @@ fn read_archive_xml(path: &Path, entry_name: &str) -> Option<String> {
     for index in 0..archive.len() {
         let entry = archive.by_index(index).ok()?;
         total_uncompressed = total_uncompressed.checked_add(entry.size())?;
-        if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_SIZE {
+        if total_uncompressed > extraction_limits().archive_expanded_bytes {
             return None;
         }
     }
 
     let entry = archive.by_name(entry_name).ok()?;
-    if entry.size() > MAX_XML_SIZE {
+    if entry.size() > extraction_limits().xml_bytes {
         return None;
     }
 
     let mut xml = String::with_capacity(entry.size() as usize);
     entry
-        .take(MAX_XML_SIZE + 1)
+        .take(extraction_limits().xml_bytes + 1)
         .read_to_string(&mut xml)
         .ok()?;
-    if xml.len() as u64 > MAX_XML_SIZE {
+    if xml.len() as u64 > extraction_limits().xml_bytes {
         return None;
     }
 
@@ -359,7 +395,7 @@ where
     let file = File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
 
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
+    if archive.len() > extraction_limits().archive_entries {
         return None;
     }
 
@@ -367,7 +403,7 @@ where
     for index in 0..archive.len() {
         let entry = archive.by_index(index).ok()?;
         total_uncompressed = total_uncompressed.checked_add(entry.size())?;
-        if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_SIZE {
+        if total_uncompressed > extraction_limits().archive_expanded_bytes {
             return None;
         }
     }
@@ -376,17 +412,17 @@ where
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).ok()?;
         let name = entry.name().to_string();
-        if !matches(&name) || entry.size() > MAX_XML_SIZE {
+        if !matches(&name) || entry.size() > extraction_limits().xml_bytes {
             continue;
         }
 
         let mut xml = String::with_capacity(entry.size() as usize);
         entry
             .by_ref()
-            .take(MAX_XML_SIZE + 1)
+            .take(extraction_limits().xml_bytes + 1)
             .read_to_string(&mut xml)
             .ok()?;
-        if xml.len() as u64 > MAX_XML_SIZE {
+        if xml.len() as u64 > extraction_limits().xml_bytes {
             return None;
         }
 
@@ -395,7 +431,7 @@ where
                 output.push(' ');
             }
             output.push_str(&part_text);
-            if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+            if output.len() >= extraction_limits().extracted_text_bytes {
                 break;
             }
         }
@@ -427,7 +463,7 @@ impl ArchiveBudget {
     fn consume(&mut self, size: u64) -> Option<()> {
         self.entries = self.entries.checked_add(1)?;
         self.uncompressed_bytes = self.uncompressed_bytes.checked_add(size)?;
-        if self.entries > MAX_ARCHIVE_ENTRIES || self.uncompressed_bytes > MAX_ARCHIVE_UNCOMPRESSED_SIZE {
+        if self.entries > extraction_limits().archive_entries || self.uncompressed_bytes > extraction_limits().archive_expanded_bytes {
             return None;
         }
         Some(())
@@ -435,10 +471,10 @@ impl ArchiveBudget {
 }
 
 fn append_archive_text(output: &mut String, value: &str) {
-    if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+    if output.len() >= extraction_limits().extracted_text_bytes {
         return;
     }
-    let remaining = MAX_EXTRACTED_TEXT_SIZE - output.len();
+    let remaining = extraction_limits().extracted_text_bytes - output.len();
     let mut end = value.len().min(remaining);
     while !value.is_char_boundary(end) {
         end -= 1;
@@ -486,13 +522,13 @@ fn extract_office_archive_bytes(
                 || (name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml")),
             _ => false,
         };
-        if !matches || size > MAX_XML_SIZE {
+        if !matches || size > extraction_limits().xml_bytes {
             continue;
         }
 
         let mut xml = String::with_capacity(size as usize);
-        if entry.by_ref().take(MAX_XML_SIZE + 1).read_to_string(&mut xml).is_err()
-            || xml.len() as u64 > MAX_XML_SIZE
+        if entry.by_ref().take(extraction_limits().xml_bytes + 1).read_to_string(&mut xml).is_err()
+            || xml.len() as u64 > extraction_limits().xml_bytes
         {
             continue;
         }
@@ -502,7 +538,7 @@ fn extract_office_archive_bytes(
             }
             append_archive_text(&mut output, &text);
         }
-        if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+        if output.len() >= extraction_limits().extracted_text_bytes {
             break;
         }
     }
@@ -516,8 +552,8 @@ fn extract_office_archive_bytes(
 fn extract_zip_archive_text(path: &Path) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut bytes = Vec::new();
-    file.take(MAX_ARCHIVE_SIZE + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_ARCHIVE_SIZE {
+    file.take(extraction_limits().archive_bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > extraction_limits().archive_bytes {
         return None;
     }
 
@@ -554,7 +590,7 @@ fn extract_zip_archive_text(path: &Path) -> Option<String> {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
 
-            let mut data = Vec::with_capacity(size.min(MAX_ARCHIVE_UNCOMPRESSED_SIZE) as usize);
+            let mut data = Vec::with_capacity(size.min(extraction_limits().archive_expanded_bytes) as usize);
             if entry.by_ref().take(size.saturating_add(1)).read_to_end(&mut data).is_err()
                 || data.len() as u64 > size
             {
@@ -591,12 +627,12 @@ fn extract_zip_archive_text(path: &Path) -> Option<String> {
                 append_archive_text(&mut output, &text);
             }
 
-            if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+            if output.len() >= extraction_limits().extracted_text_bytes {
                 break;
             }
         }
 
-        if output.len() >= MAX_EXTRACTED_TEXT_SIZE {
+        if output.len() >= extraction_limits().extracted_text_bytes {
             break;
         }
     }
@@ -612,7 +648,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 
     match extension.as_str() {
         "srt" | "vtt" => {
-            if size_bytes > MAX_PLAIN_TEXT_SIZE {
+            if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
             let content = fs::read_to_string(path).ok()?;
@@ -630,54 +666,54 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
         "pl" | "r" | "dart" | "ex" | "exs" | "erl" | "hs" |
         "clj" | "asm" | "s" | "svg" | "xhtml" |
         "env" | "rst" | "tex" => {
-            if size_bytes > MAX_PLAIN_TEXT_SIZE {
+            if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
             let content = fs::read_to_string(path).ok()?;
             if content.contains('\0') {
                 return None;
             }
-            Some(content)
+            limit_text(content)
         }
         "zip" | "jar" | "epub" | "cbz" | "apk" => {
-            if size_bytes > MAX_ARCHIVE_SIZE {
+            if size_bytes > extraction_limits().archive_bytes {
                 return None;
             }
             extract_zip_archive_text(path)
         }
         "pdf" => {
-            if size_bytes > MAX_PDF_SIZE {
+            if size_bytes > extraction_limits().pdf_bytes {
                 return None;
             }
             safe_pdf_extract(|| pdf_extract::extract_text(path))
         }
         "rtf" => {
-            if size_bytes > MAX_PLAIN_TEXT_SIZE {
+            if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
             let content = fs::read_to_string(path).ok()?;
             extract_rtf_text(&content)
         }
         "docx" => {
-            if size_bytes > MAX_ARCHIVE_SIZE {
+            if size_bytes > extraction_limits().archive_bytes {
                 return None;
             }
             extract_office_text(path, "word/document.xml")
         }
         "odt" => {
-            if size_bytes > MAX_ARCHIVE_SIZE {
+            if size_bytes > extraction_limits().archive_bytes {
                 return None;
             }
             extract_office_text(path, "content.xml")
         }
         "pptx" => {
-            if size_bytes > MAX_ARCHIVE_SIZE {
+            if size_bytes > extraction_limits().archive_bytes {
                 return None;
             }
             extract_powerpoint_text(path)
         }
         "xlsx" => {
-            if size_bytes > MAX_ARCHIVE_SIZE {
+            if size_bytes > extraction_limits().archive_bytes {
                 return None;
             }
             extract_spreadsheet_text(path)
