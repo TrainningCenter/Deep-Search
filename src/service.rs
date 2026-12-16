@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,16 @@ const MAX_REQUEST_BYTES: usize = 1_048_576;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 // Bound per-connection worker threads so local clients cannot exhaust the service.
 const MAX_CLIENT_CONNECTIONS: usize = 64;
+
+fn lock_indexing(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    match lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            eprintln!("Recovering the indexing lock after an interrupted indexing worker.");
+            poisoned.into_inner()
+        }
+    }
+}
 
 /// Run the local JSON-line service. It intentionally binds to loopback by default;
 /// remote/NAS access requires a separately secured transport layer.
@@ -282,7 +292,8 @@ fn spawn_filesystem_watcher(
             Ok(watcher) => watcher,
             Err(error) => {
                 eprintln!("Filesystem notifications unavailable; using periodic reconciliation: {error}");
-                if let Ok(_guard) = index_lock.lock() {
+                {
+                    let _guard = lock_indexing(&index_lock);
                     if let Ok(roots) = engine.index_roots() {
                         let paths = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
                         let report = engine.index_paths(&paths);
@@ -295,7 +306,8 @@ fn spawn_filesystem_watcher(
                 }
                 loop {
                     thread::sleep(Duration::from_secs(600));
-                    if let Ok(_guard) = index_lock.lock() {
+                    {
+                        let _guard = lock_indexing(&index_lock);
                         if let Ok(roots) = engine.index_roots() {
                             let paths = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
                             let report = engine.index_paths(&paths);
@@ -314,18 +326,14 @@ fn spawn_filesystem_watcher(
             register_watch(&mut watcher, root, &mut watched);
         }
         if !initial_roots.is_empty() {
-            match index_lock.lock() {
-                Ok(_guard) => {
-                    let paths = initial_roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                    let report = engine.index_paths(&paths);
-                    eprintln!(
-                        "Startup reconciliation complete: {} discovered, {} saved, {} removed, {} errors",
-                        report.files_discovered, report.files_saved,
-                        report.files_removed, report.errors
-                    );
-                }
-                Err(_) => eprintln!("Startup reconciliation skipped because the indexing lock was poisoned"),
-            }
+            let _guard = lock_indexing(&index_lock);
+            let paths = initial_roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+            let report = engine.index_paths(&paths);
+            eprintln!(
+                "Startup reconciliation complete: {} discovered, {} saved, {} removed, {} errors",
+                report.files_discovered, report.files_saved,
+                report.files_removed, report.errors
+            );
         }
 
         let mut pending_paths = HashSet::<PathBuf>::new();
@@ -369,40 +377,38 @@ fn spawn_filesystem_watcher(
             let periodic_refresh_due = last_full_refresh.elapsed() >= Duration::from_secs(600);
             let event_refresh_due = pending && last_event.elapsed() >= Duration::from_millis(750);
             if periodic_refresh_due || event_refresh_due {
-                match index_lock.lock() {
-                    Ok(_guard) => {
-                        let report = if periodic_refresh_due || force_full_refresh {
-                            match engine.index_roots() {
-                                Ok(roots) if !roots.is_empty() => {
-                                    let paths = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
-                                    for root in &roots {
-                                        register_watch(&mut watcher, root, &mut watched);
-                                    }
-                                    engine.index_paths(&paths)
+                {
+                    let _guard = lock_indexing(&index_lock);
+                    let report = if periodic_refresh_due || force_full_refresh {
+                        match engine.index_roots() {
+                            Ok(roots) if !roots.is_empty() => {
+                                let paths = roots.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                                for root in &roots {
+                                    register_watch(&mut watcher, root, &mut watched);
                                 }
-                                Ok(_) => IndexingReport::default(),
-                                Err(error) => {
-                                    eprintln!("Could not read configured index roots: {error}");
-                                    IndexingReport { errors: 1, ..IndexingReport::default() }
-                                }
+                                engine.index_paths(&paths)
                             }
-                        } else {
-                            let paths = pending_paths.iter().cloned().collect::<Vec<_>>();
-                            engine.refresh_changed_paths(&paths)
-                        };
-                        eprintln!(
-                            "Automatic refresh complete: {} discovered, {} saved, {} removed, {} errors",
-                            report.files_discovered, report.files_saved,
-                            report.files_removed, report.errors
-                        );
-                        if periodic_refresh_due || force_full_refresh {
-                            last_full_refresh = Instant::now();
+                            Ok(_) => IndexingReport::default(),
+                            Err(error) => {
+                                eprintln!("Could not read configured index roots: {error}");
+                                IndexingReport { errors: 1, ..IndexingReport::default() }
+                            }
                         }
-                        for root in engine.index_roots().unwrap_or_default() {
-                            register_watch(&mut watcher, &root, &mut watched);
-                        }
+                    } else {
+                        let paths = pending_paths.iter().cloned().collect::<Vec<_>>();
+                        engine.refresh_changed_paths(&paths)
+                    };
+                    eprintln!(
+                        "Automatic refresh complete: {} discovered, {} saved, {} removed, {} errors",
+                        report.files_discovered, report.files_saved,
+                        report.files_removed, report.errors
+                    );
+                    if periodic_refresh_due || force_full_refresh {
+                        last_full_refresh = Instant::now();
                     }
-                    Err(_) => eprintln!("Automatic refresh skipped because the indexing lock was poisoned"),
+                    for root in engine.index_roots().unwrap_or_default() {
+                        register_watch(&mut watcher, &root, &mut watched);
+                    }
                 }
                 pending_paths.clear();
                 pending = false;
@@ -702,7 +708,7 @@ fn handle_request_with_context(
                     }
                 }
                 let report = if let Some(lock) = index_lock {
-                    let _guard = lock.lock().map_err(|_| "Indexing lock is unavailable")?;
+                    let _guard = lock_indexing(lock);
                     engine.index_paths(&paths)
                 } else {
                     engine.index_paths(&paths)
