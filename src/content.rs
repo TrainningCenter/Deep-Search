@@ -641,8 +641,8 @@ fn extract_zip_archive_text(path: &Path) -> Option<String> {
 }
 
 /// Extract searchable text from supported document formats.
-/// Plain text is limited to 1 MiB; PDF and archive formats have stricter
-/// input, entry-count, decompressed-size, and output limits.
+/// Text input and extracted output have independent configurable limits.
+/// PDF and archive formats also enforce input, entry-count, and expansion budgets.
 pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
 
