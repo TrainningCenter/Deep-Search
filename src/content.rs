@@ -2,13 +2,13 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-const extraction_limits().plain_text_bytes: u64 = 512 * 1024;
-const extraction_limits().pdf_bytes: u64 = 20 * 1024 * 1024;
-const extraction_limits().archive_bytes: u64 = 50 * 1024 * 1024;
-const extraction_limits().archive_entries: usize = 1_000;
-const extraction_limits().archive_expanded_bytes: u64 = 32 * 1024 * 1024;
-const extraction_limits().xml_bytes: u64 = 16 * 1024 * 1024;
-const extraction_limits().extracted_text_bytes: usize = 256 * 1024;
+const MAX_PLAIN_TEXT_SIZE: u64 = 512 * 1024;
+const MAX_PDF_SIZE: u64 = 20 * 1024 * 1024;
+const MAX_ARCHIVE_SIZE: u64 = 50 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 1_000;
+const MAX_ARCHIVE_UNCOMPRESSED_SIZE: u64 = 32 * 1024 * 1024;
+const MAX_XML_SIZE: u64 = 16 * 1024 * 1024;
+const MAX_EXTRACTED_TEXT_SIZE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 struct ExtractionLimits {
@@ -35,13 +35,13 @@ fn extraction_limits() -> &'static ExtractionLimits {
             parse_limit(std::env::var(name).ok(), default, maximum)
         };
         ExtractionLimits {
-            plain_text_bytes: read("DEEP_SEARCH_MAX_TEXT_FILE_BYTES", extraction_limits().plain_text_bytes, 16 * 1024 * 1024),
-            pdf_bytes: read("DEEP_SEARCH_MAX_PDF_BYTES", extraction_limits().pdf_bytes, 100 * 1024 * 1024),
-            archive_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_BYTES", extraction_limits().archive_bytes, 500 * 1024 * 1024),
-            archive_entries: read("DEEP_SEARCH_extraction_limits().archive_entries", extraction_limits().archive_entries as u64, 10_000) as usize,
-            archive_expanded_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_EXPANDED_BYTES", extraction_limits().archive_expanded_bytes, 512 * 1024 * 1024),
-            xml_bytes: read("DEEP_SEARCH_MAX_XML_BYTES", extraction_limits().xml_bytes, 64 * 1024 * 1024),
-            extracted_text_bytes: read("DEEP_SEARCH_MAX_EXTRACTED_TEXT_BYTES", extraction_limits().extracted_text_bytes as u64, 5 * 1024 * 1024) as usize,
+            plain_text_bytes: read("DEEP_SEARCH_MAX_TEXT_FILE_BYTES", MAX_PLAIN_TEXT_SIZE, 16 * 1024 * 1024),
+            pdf_bytes: read("DEEP_SEARCH_MAX_PDF_BYTES", MAX_PDF_SIZE, 100 * 1024 * 1024),
+            archive_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_BYTES", MAX_ARCHIVE_SIZE, 500 * 1024 * 1024),
+            archive_entries: read("DEEP_SEARCH_MAX_ARCHIVE_ENTRIES", MAX_ARCHIVE_ENTRIES as u64, 10_000) as usize,
+            archive_expanded_bytes: read("DEEP_SEARCH_MAX_ARCHIVE_EXPANDED_BYTES", MAX_ARCHIVE_UNCOMPRESSED_SIZE, 512 * 1024 * 1024),
+            xml_bytes: read("DEEP_SEARCH_MAX_XML_BYTES", MAX_XML_SIZE, 64 * 1024 * 1024),
+            extracted_text_bytes: read("DEEP_SEARCH_MAX_EXTRACTED_TEXT_BYTES", MAX_EXTRACTED_TEXT_SIZE as u64, 5 * 1024 * 1024) as usize,
         }
     })
 }
