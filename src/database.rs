@@ -378,11 +378,30 @@ pub struct Database {
     connection: Connection,
 }
 
+fn configure_connection_limits(connection: &Connection) -> Result<()> {
+    // Keep runaway full-text indexes from consuming an entire disk. The cap is
+    // applied to every connection (including watcher/client connections).
+    const DEFAULT_MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const MIN_MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    let max_bytes = std::env::var("DEEP_SEARCH_MAX_DATABASE_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_DATABASE_BYTES)
+        .clamp(MIN_MAX_DATABASE_BYTES, MAX_MAX_DATABASE_BYTES);
+    let page_size: u64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    let max_pages = (max_bytes / page_size.max(1)).max(1);
+    connection.pragma_update(None, "max_page_count", max_pages)?;
+    connection.pragma_update(None, "wal_autocheckpoint", 1000_u32)?;
+    Ok(())
+}
+
 impl Database {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let connection = Connection::open(path)?;
         register_search_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(30))?;
+        configure_connection_limits(&connection)?;
         let database = Self { connection };
         database.initialize()?;
         Ok(database)
@@ -397,6 +416,7 @@ impl Database {
         )?;
         register_search_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(30))?;
+        configure_connection_limits(&connection)?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         Ok(Self { connection })
     }
