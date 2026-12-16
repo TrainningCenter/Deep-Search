@@ -763,7 +763,7 @@ mod content_indexing_tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join("broken.pdf"),
-            b"%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog >>\\nendobj\\n%%EOF\\n",
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n",
         ).unwrap();
         fs::write(
             root.join("healthy.txt"),
