@@ -841,7 +841,6 @@ mod logout_monitor_tests {
 mod tests {
     use super::*;
 
-
     #[test]
     fn indexing_lock_can_recover_after_a_worker_panics() {
         let lock = Mutex::new(());
