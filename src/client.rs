@@ -229,8 +229,6 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-
-
     #[test]
     fn index_requests_use_a_long_io_timeout_without_changing_normal_rpc_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
