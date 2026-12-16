@@ -164,7 +164,7 @@ The following environment variables can override the defaults. Values are read o
 | `DEEP_SEARCH_MAX_ARCHIVE_EXPANDED_BYTES` | 32 MiB | 512 MiB |
 | `DEEP_SEARCH_MAX_XML_BYTES` | 16 MiB | 64 MiB |
 
-A value below 1 is raised to 1; invalid or missing values use the default. Raising limits increases disk, memory, and CPU requirements. Restart the service after changing an environment variable.
+Invalid or missing values use the default. Extraction limits below 1 are raised to 1; the database cap is clamped to a minimum of 256 MiB. Raising limits increases disk, memory, and CPU requirements. Restart the service after changing an environment variable.
 
 ## Build
 
