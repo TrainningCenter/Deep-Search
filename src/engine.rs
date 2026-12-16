@@ -817,7 +817,7 @@ mod content_indexing_tests {
         let root = base.join("dataset");
         fs::create_dir_all(&root).unwrap();
 
-        const INITIAL_FILES: usize = 1_200;
+        const INITIAL_FILES: usize = 5_000;
         for index in 0..INITIAL_FILES {
             fs::write(
                 root.join(format!("document-{index:04}.txt")),
@@ -859,18 +859,18 @@ mod content_indexing_tests {
         assert_eq!(second.errors, 0);
         assert_eq!(second.files_saved, 35);
         assert_eq!(second.files_removed, 15);
-        assert_eq!(engine.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(engine.indexed_file_count().unwrap(), 4_995);
         assert_eq!(
             engine.search_content("shared-stress-marker").unwrap().len(),
-            1_195
+            4_995
         );
 
         drop(engine);
         let reopened = SearchEngine::connect_existing(&database_path).unwrap();
-        assert_eq!(reopened.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(reopened.indexed_file_count().unwrap(), 4_995);
         assert_eq!(
             reopened.search_content("shared-stress-marker").unwrap().len(),
-            1_195
+            4_995
         );
         drop(reopened);
         fs::remove_dir_all(base).unwrap();
