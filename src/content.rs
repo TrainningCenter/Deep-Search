@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
@@ -745,8 +745,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-
+    use std::fs;
 
     #[test]
     fn text_reader_enforces_the_limit_even_if_a_file_grows_after_metadata_scan() {
