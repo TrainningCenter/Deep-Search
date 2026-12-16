@@ -1282,6 +1282,33 @@ mod database_tests {
         }
     }
 
+
+    #[test]
+    fn new_databases_receive_a_two_gibibyte_growth_ceiling_by_default() {
+        let db = Database::open(":memory:").unwrap();
+        let max_pages: u64 = db.connection.pragma_query_value(None, "max_page_count", |row| row.get(0)).unwrap();
+        let page_size: u64 = db.connection.pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+        assert!(max_pages > 0);
+        assert!(max_pages.saturating_mul(page_size) <= 2 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn discarding_an_interrupted_scan_never_prunes_existing_records() {
+        let db = Database::open(":memory:").unwrap();
+        let existing = sample_file("existing.txt", 10);
+        db.upsert_file_with_content(&existing, Some("keep this record")).unwrap();
+
+        let scan_id = db.begin_scan().unwrap();
+        let partially_seen = sample_file("partially-seen.txt", 20);
+        db.mark_scan_seen(scan_id, std::slice::from_ref(&partially_seen)).unwrap();
+        db.replace_file_with_content(&partially_seen, Some("partial batch committed")).unwrap();
+
+        db.discard_scan(scan_id).unwrap();
+        assert_eq!(db.file_count().unwrap(), 2);
+        assert_eq!(db.search_content("keep this record").unwrap().len(), 1);
+        assert_eq!(db.search_content("partial batch committed").unwrap().len(), 1);
+    }
+
     #[test]
     fn search_snapshot_revision_changes_when_content_or_media_changes() {
         use crate::media::MediaMetadata;
