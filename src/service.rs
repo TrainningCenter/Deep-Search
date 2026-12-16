@@ -841,6 +841,18 @@ mod logout_monitor_tests {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn indexing_lock_can_recover_after_a_worker_panics() {
+        let lock = Mutex::new(());
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = lock.lock().unwrap();
+            panic!("simulated interrupted indexing worker");
+        }));
+        assert!(panic_result.is_err());
+        let _guard = lock_indexing(&lock);
+    }
+
     #[test]
     fn service_bind_rejects_non_loopback_interfaces() {
         for address in ["0.0.0.0:4765", "[::]:4765", "192.0.2.10:4765"] {
