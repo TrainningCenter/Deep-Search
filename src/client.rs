@@ -246,7 +246,7 @@ mod tests {
                 "ok": true,
                 "data": {"files_discovered": 0, "errors": 0}
             })).unwrap();
-            stream.write_all(b"\\n").unwrap();
+            stream.write_all(b"\n").unwrap();
         });
 
         let client = ServiceClient::new(address.to_string())
