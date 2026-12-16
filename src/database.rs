@@ -378,11 +378,30 @@ pub struct Database {
     connection: Connection,
 }
 
+fn configure_connection_limits(connection: &Connection) -> Result<()> {
+    // Keep runaway full-text indexes from consuming an entire disk. The cap is
+    // applied to every connection (including watcher/client connections).
+    const DEFAULT_MAX_DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const MIN_MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+    const MAX_MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+    let max_bytes = std::env::var("DEEP_SEARCH_MAX_DATABASE_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_DATABASE_BYTES)
+        .clamp(MIN_MAX_DATABASE_BYTES, MAX_MAX_DATABASE_BYTES);
+    let page_size: u64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    let max_pages = (max_bytes / page_size.max(1)).max(1);
+    connection.pragma_update(None, "max_page_count", max_pages)?;
+    connection.pragma_update(None, "wal_autocheckpoint", 1000_u32)?;
+    Ok(())
+}
+
 impl Database {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let connection = Connection::open(path)?;
         register_search_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(30))?;
+        configure_connection_limits(&connection)?;
         let database = Self { connection };
         database.initialize()?;
         Ok(database)
@@ -397,6 +416,7 @@ impl Database {
         )?;
         register_search_functions(&connection)?;
         connection.busy_timeout(Duration::from_secs(30))?;
+        configure_connection_limits(&connection)?;
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         Ok(Self { connection })
     }
@@ -1260,6 +1280,33 @@ mod database_tests {
             modified_timestamp_ns: Some(1_700_000_000),
             status: IndexingStatus::Pending,
         }
+    }
+
+
+    #[test]
+    fn new_databases_receive_a_two_gibibyte_growth_ceiling_by_default() {
+        let db = Database::open(":memory:").unwrap();
+        let max_pages: u64 = db.connection.pragma_query_value(None, "max_page_count", |row| row.get(0)).unwrap();
+        let page_size: u64 = db.connection.pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+        assert!(max_pages > 0);
+        assert!(max_pages.saturating_mul(page_size) <= 2 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn discarding_an_interrupted_scan_never_prunes_existing_records() {
+        let db = Database::open(":memory:").unwrap();
+        let existing = sample_file("existing.txt", 10);
+        db.upsert_file_with_content(&existing, Some("keep this record")).unwrap();
+
+        let scan_id = db.begin_scan().unwrap();
+        let partially_seen = sample_file("partially-seen.txt", 20);
+        db.mark_scan_seen(scan_id, std::slice::from_ref(&partially_seen)).unwrap();
+        db.replace_file_with_content(&partially_seen, Some("partial batch committed")).unwrap();
+
+        db.discard_scan(scan_id).unwrap();
+        assert_eq!(db.file_count().unwrap(), 2);
+        assert_eq!(db.search_content("keep this record").unwrap().len(), 1);
+        assert_eq!(db.search_content("partial batch committed").unwrap().len(), 1);
     }
 
     #[test]

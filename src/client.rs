@@ -6,6 +6,9 @@ use std::time::Duration;
 
 const DEFAULT_BATCH_SIZE: u32 = 1000;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+// A full directory scan can legitimately take hours. Keep ordinary RPCs short,
+// but do not mistake a long-running index operation for a dead service.
+const INDEX_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// A small client for the local/NAS/remote JSON-line service protocol.
 #[derive(Debug, Clone)]
@@ -53,7 +56,10 @@ impl ServiceClient {
     }
 
     pub fn index(&self, paths: &[String]) -> Result<Value, Box<dyn Error>> {
-        self.request(json!({"command": "index", "paths": paths}))
+        self.request_with_io_timeout(
+            json!({"command": "index", "paths": paths}),
+            INDEX_TIMEOUT,
+        )
     }
 
     pub fn set_root_enabled(&self, path: &str, enabled: bool) -> Result<Value, Box<dyn Error>> {
@@ -160,6 +166,14 @@ impl ServiceClient {
     }
 
     fn request(&self, request: Value) -> Result<Value, Box<dyn Error>> {
+        self.request_with_io_timeout(request, self.timeout)
+    }
+
+    fn request_with_io_timeout(
+        &self,
+        request: Value,
+        io_timeout: Duration,
+    ) -> Result<Value, Box<dyn Error>> {
         let address = self.address.to_socket_addrs()
             .map_err(|error| std::io::Error::new(
                 error.kind(), format!("resolving service address {}: {error}", self.address)
@@ -170,11 +184,11 @@ impl ServiceClient {
             .map_err(|error| std::io::Error::new(
                 error.kind(), format!("connecting to service at {}: {error}", address)
             ))?;
-        stream.set_read_timeout(Some(self.timeout))
+        stream.set_read_timeout(Some(io_timeout))
             .map_err(|error| std::io::Error::new(
                 error.kind(), format!("setting service read timeout: {error}")
             ))?;
-        stream.set_write_timeout(Some(self.timeout))
+        stream.set_write_timeout(Some(io_timeout))
             .map_err(|error| std::io::Error::new(
                 error.kind(), format!("setting service write timeout: {error}")
             ))?;
@@ -214,6 +228,31 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn index_requests_use_a_long_io_timeout_without_changing_normal_rpc_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["command"], "index");
+            thread::sleep(Duration::from_millis(150));
+            serde_json::to_writer(&mut stream, &json!({
+                "ok": true,
+                "data": {"files_discovered": 0, "errors": 0}
+            })).unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+
+        let client = ServiceClient::new(address.to_string())
+            .with_timeout(Duration::from_millis(50));
+        let result = client.index(&["/tmp/deep-search-timeout-test".to_owned()]);
+        server.join().unwrap();
+        assert!(result.is_ok(), "index must outlive the ordinary 50ms RPC timeout");
+    }
 
     #[test]
     fn search_all_accumulates_every_batch_without_duplicates() {

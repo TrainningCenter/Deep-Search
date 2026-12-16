@@ -751,6 +751,37 @@ mod content_indexing_tests {
         assert!(extract_text(&large, 1024 * 1024 + 1).is_none());
         fs::remove_file(large).unwrap();
     }
+
+    #[test]
+    fn malformed_pdf_is_skipped_without_blocking_other_files_in_the_same_scan() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "deep-search-malformed-pdf-{}-{unique}",
+            std::process::id()
+        ));
+        let root = base.join("documents");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("broken.pdf"),
+            b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n",
+        ).unwrap();
+        fs::write(
+            root.join("healthy.txt"),
+            b"healthy document remains searchable after malformed PDF",
+        ).unwrap();
+
+        let engine = SearchEngine::open(base.join("index.sqlite")).unwrap();
+        let report = engine.index_paths(&[root.as_path()]);
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.files_discovered, 2);
+        assert_eq!(report.files_saved, 2);
+        assert_eq!(engine.indexed_file_count().unwrap(), 2);
+        assert_eq!(engine.search_content("healthy document").unwrap().len(), 1);
+
+        drop(engine);
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn persists_index_roots_and_never_indexes_its_own_database_files() {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -817,7 +848,7 @@ mod content_indexing_tests {
         let root = base.join("dataset");
         fs::create_dir_all(&root).unwrap();
 
-        const INITIAL_FILES: usize = 1_200;
+        const INITIAL_FILES: usize = 5_000;
         for index in 0..INITIAL_FILES {
             fs::write(
                 root.join(format!("document-{index:04}.txt")),
@@ -859,18 +890,18 @@ mod content_indexing_tests {
         assert_eq!(second.errors, 0);
         assert_eq!(second.files_saved, 35);
         assert_eq!(second.files_removed, 15);
-        assert_eq!(engine.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(engine.indexed_file_count().unwrap(), 4_995);
         assert_eq!(
             engine.search_content("shared-stress-marker").unwrap().len(),
-            1_195
+            4_995
         );
 
         drop(engine);
         let reopened = SearchEngine::connect_existing(&database_path).unwrap();
-        assert_eq!(reopened.indexed_file_count().unwrap(), 1_195);
+        assert_eq!(reopened.indexed_file_count().unwrap(), 4_995);
         assert_eq!(
             reopened.search_content("shared-stress-marker").unwrap().len(),
-            1_195
+            4_995
         );
         drop(reopened);
         fs::remove_dir_all(base).unwrap();
