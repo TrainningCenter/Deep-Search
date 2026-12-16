@@ -58,6 +58,18 @@ where
         .and_then(limit_text)
 }
 
+fn read_limited_text_file(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut content = String::new();
+    File::open(path).ok()?
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut content)
+        .ok()?;
+    if content.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(content)
+}
+
 fn limit_text(mut text: String) -> Option<String> {
     if text.len() > extraction_limits().extracted_text_bytes {
         let mut end = extraction_limits().extracted_text_bytes;
@@ -651,7 +663,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
-            let content = fs::read_to_string(path).ok()?;
+            let content = read_limited_text_file(path, extraction_limits().plain_text_bytes)?;
             extract_subtitle_text(&content)
         }
         "txt" | "md" | "markdown" | "log" | "csv" | "tsv" |
@@ -669,7 +681,7 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
-            let content = fs::read_to_string(path).ok()?;
+            let content = read_limited_text_file(path, extraction_limits().plain_text_bytes)?;
             if content.contains('\0') {
                 return None;
             }
@@ -685,13 +697,21 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
             if size_bytes > extraction_limits().pdf_bytes {
                 return None;
             }
-            safe_pdf_extract(|| pdf_extract::extract_text(path))
+            let mut bytes = Vec::with_capacity(size_bytes.min(extraction_limits().pdf_bytes) as usize);
+            File::open(path).ok()?
+                .take(extraction_limits().pdf_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() as u64 > extraction_limits().pdf_bytes {
+                return None;
+            }
+            safe_pdf_extract(|| pdf_extract::extract_text_from_mem(&bytes))
         }
         "rtf" => {
             if size_bytes > extraction_limits().plain_text_bytes {
                 return None;
             }
-            let content = fs::read_to_string(path).ok()?;
+            let content = read_limited_text_file(path, extraction_limits().plain_text_bytes)?;
             extract_rtf_text(&content)
         }
         "docx" => {
@@ -726,6 +746,19 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 mod tests {
     use super::*;
 
+
+
+    #[test]
+    fn text_reader_enforces_the_limit_even_if_a_file_grows_after_metadata_scan() {
+        let path = std::env::temp_dir().join(format!(
+            "deep-search-bounded-read-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::write(&path, "x".repeat(1024)).unwrap();
+        assert!(read_limited_text_file(&path, 100).is_none());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn configurable_extraction_limits_reject_zero_and_clamp_unsafe_values() {
