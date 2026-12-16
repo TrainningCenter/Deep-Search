@@ -726,6 +726,16 @@ pub fn extract_text(path: &Path, size_bytes: u64) -> Option<String> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn configurable_extraction_limits_reject_zero_and_clamp_unsafe_values() {
+        assert_eq!(parse_limit(Some("0".to_owned()), 100, 1_000), 1);
+        assert_eq!(parse_limit(Some("250".to_owned()), 100, 1_000), 250);
+        assert_eq!(parse_limit(Some("999999".to_owned()), 100, 1_000), 1_000);
+        assert_eq!(parse_limit(Some("invalid".to_owned()), 100, 1_000), 100);
+        assert_eq!(parse_limit(None, 100, 1_000), 100);
+    }
+
     #[test]
     fn pdf_parser_panics_are_contained_and_skipped() {
         let extracted = safe_pdf_extract(|| -> Result<String, ()> {
