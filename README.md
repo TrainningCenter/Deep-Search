@@ -135,15 +135,36 @@ The desktop alpha currently provides automatic connection to the local service o
 - Media filters support duration (seconds, minutes, hours, clock notation), resolution presets and exact dimensions, and frame rate (including fractional rates such as 29.97), for example `duration>=90s`, `resolution:4K`, `resolution:1920x1080`, and `fps:>=59.94`.
 - Image metadata includes dimensions, detected format, and available EXIF camera make/model, capture time, and orientation; the Images view profile exposes these fields.
 - Incremental file indexing with batched SQLite writes and parallel CPU-based document extraction. Foreground searches preempt background extraction at file boundaries across all local service connections; extraction yields briefly while searches are active.
+- Default scan exclusions skip common generated/dependency/cache folders (`.git`, `.hg`, `.svn`, `node_modules`, `target`, `vendor`, `build`, `dist`, Python caches/virtual environments, OS recycle/system folders) and transient files (`*.tmp`, `*.part`, browser downloads, editor swap/backup files). An explicitly selected root is still scanned even when its own folder name is on this list.
 - Persistent indexing roots and automatic filesystem change monitoring (create, modify, rename, delete) with debounced targeted refreshes; a 10-minute reconciliation pass catches missed events and changes on filesystems with limited notification support.
 - SQLite-backed metadata storage and full-text content search (FTS5).
 - Search by file name, path, content, extension, file category, and size range.
 - Boolean search expressions with `AND`, `OR`, `NOT`, and parentheses.
 - Search returns every matching file, with total-match counts and bounded batches for efficient transfer; pagination is an internal transport detail, not a cap on total results.
 - Deterministic sorting by relevance, name, path, extension, size, or modification time.
-- Extracts searchable text from common text/code files, PDF, RTF, DOCX, ODT, PPTX, XLSX, SubRip (SRT), WebVTT subtitles, and ZIP-family containers (ZIP, JAR, EPUB, CBZ, APK). Nested ZIP-family archives are traversed iteratively without a depth limit, with cumulative entry/expanded-byte/output safeguards against archive bombs. Password-protected ZIP entries are not yet extracted. AES-encrypted ZIP support remains blocked pending selection and validation of a cryptographic implementation suitable for handling user passwords; legacy ZipCrypto will not be enabled because it is weak and does not authenticate file contents.
+- Extracts searchable text from common text/code files, PDF, RTF, DOCX, ODT, PPTX, XLSX, SubRip (SRT), WebVTT subtitles, and ZIP-family containers (ZIP, JAR, EPUB, CBZ, APK). Default per-file extracted text is capped at 256 KiB; source text files default to a 512 KiB input cap. PDF and archive inputs, archive entry counts, nested expanded bytes, XML parts, and extracted output all have separate configurable limits. Password-protected ZIP entries are not yet extracted. AES-encrypted ZIP support remains blocked pending selection and validation of a cryptographic implementation suitable for handling user passwords; legacy ZipCrypto will not be enabled because it is weak and does not authenticate file contents.
 - Extracts optional audio/video technical metadata through `ffprobe`: duration, container, codecs, resolution, frame rate, bit rate, sample rate, and channel count. The Docker image includes FFmpeg/ffprobe; native desktop installs need `ffprobe` available on `PATH` or configured through `DEEP_SEARCH_FFPROBE`. Media probing is best-effort and never blocks normal file indexing.
 - Reconciles deleted files after a completed scan while preserving records when a scan fails or a source is unavailable.
+
+
+## Indexing safety defaults
+
+Deep-Search applies conservative limits before extracting document contents and caps each SQLite database at **2 GiB by default**. Metadata indexing remains available for files whose contents are unsupported or exceed an extraction limit. If the database reaches its configured ceiling, SQLite rejects further growth rather than consuming the remaining disk; the affected indexing batch reports an error and the scan is not allowed to prune existing records.
+
+The following environment variables can override the defaults. Values are read once when the engine process starts and are clamped to safe supported ranges.
+
+| Variable | Default | Maximum |
+|---|---:|---:|
+| `DEEP_SEARCH_MAX_DATABASE_BYTES` | 2 GiB | 64 GiB |
+| `DEEP_SEARCH_MAX_TEXT_FILE_BYTES` | 512 KiB | 16 MiB |
+| `DEEP_SEARCH_MAX_EXTRACTED_TEXT_BYTES` | 256 KiB | 5 MiB |
+| `DEEP_SEARCH_MAX_PDF_BYTES` | 20 MiB | 100 MiB |
+| `DEEP_SEARCH_MAX_ARCHIVE_BYTES` | 50 MiB | 500 MiB |
+| `DEEP_SEARCH_MAX_ARCHIVE_ENTRIES` | 1,000 | 10,000 |
+| `DEEP_SEARCH_MAX_ARCHIVE_EXPANDED_BYTES` | 32 MiB | 512 MiB |
+| `DEEP_SEARCH_MAX_XML_BYTES` | 16 MiB | 64 MiB |
+
+A value below 1 is raised to 1; invalid or missing values use the default. Raising limits increases disk, memory, and CPU requirements. Restart the service after changing an environment variable.
 
 ## Build
 
