@@ -5,6 +5,45 @@ use std::time::UNIX_EPOCH;
 
 const DEFAULT_SCAN_BATCH_SIZE: usize = 128;
 
+// Common generated, dependency, cache, and operating-system directories are
+// excluded by default. Explicitly selected roots are still scanned; these
+// exclusions apply to descendants so users can intentionally index one.
+const DEFAULT_IGNORED_DIRECTORIES: &[&str] = &[
+    ".git", ".hg", ".svn", "node_modules", ".pnpm-store", ".yarn",
+    "target", "vendor", "build", "dist", ".cache", "cache", "caches",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+    ".venv", "venv", "system volume information", "$recycle.bin",
+    "lost+found",
+];
+
+const DEFAULT_IGNORED_FILES: &[&str] = &[
+    ".ds_store", "thumbs.db", "desktop.ini", "ehthumbs.db",
+];
+
+fn should_skip_directory(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        DEFAULT_IGNORED_DIRECTORIES.iter().any(|ignored| name.eq_ignore_ascii_case(ignored))
+    })
+}
+
+fn should_skip_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|value| value.to_string_lossy().to_lowercase()) else {
+        return true;
+    };
+    if DEFAULT_IGNORED_FILES.iter().any(|ignored| name == *ignored)
+        || name.starts_with("~$")
+        || name.starts_with(".~lock.")
+        || name.ends_with('~')
+    {
+        return true;
+    }
+    matches!(
+        path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase().as_str(),
+        "tmp" | "temp" | "part" | "crdownload" | "download" | "swp" | "swo" | "bak" | "old"
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct ScanSummary {
     pub files_discovered: u64,
@@ -86,6 +125,9 @@ where
                         continue;
                     }
                     if metadata.is_dir() {
+                        if should_skip_directory(&path) {
+                            continue;
+                        }
                         match fs::read_dir(&path) {
                             Ok(children) => {
                                 summary.directories_scanned += 1;
@@ -130,6 +172,9 @@ where
 }
 
 fn file_record(path: PathBuf, metadata: &fs::Metadata) -> Option<FileRecord> {
+    if should_skip_file(&path) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy().into_owned();
     let extension = path.extension().map(|ext| ext.to_string_lossy().to_lowercase());
     let modified_timestamp_ns = metadata.modified().ok()
@@ -176,6 +221,41 @@ mod tests {
         ));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+
+    #[test]
+    fn skips_common_generated_directories_and_temporary_files_by_default() {
+        let root = create_temp_dir();
+        fs::create_dir_all(root.join("node_modules/package")).unwrap();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir_all(root.join("Documents")).unwrap();
+        fs::write(root.join("node_modules/package/dependency.js"), b"dependency").unwrap();
+        fs::write(root.join(".git/objects/object"), b"git").unwrap();
+        fs::write(root.join("Documents/report.txt"), b"keep").unwrap();
+        fs::write(root.join("Documents/download.part"), b"partial").unwrap();
+        fs::write(root.join("Documents/~$report.docx"), b"office lock").unwrap();
+
+        let report = scan_paths(&[root.as_path()]);
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].name, "report.txt");
+        assert_eq!(report.completed_roots.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicitly_selected_generated_directory_can_still_be_indexed() {
+        let root = create_temp_dir();
+        let selected = root.join("node_modules");
+        fs::create_dir_all(&selected).unwrap();
+        fs::write(selected.join("package.json"), br#"{"name":"explicit"}"#).unwrap();
+
+        let report = scan_paths(&[selected.as_path()]);
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].name, "package.json");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
